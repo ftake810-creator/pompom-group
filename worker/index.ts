@@ -17,8 +17,6 @@ const AVATAR_TONES = [
   'from-[#C81D4E] to-[#26121C]',
 ];
 
-/** Sole authorized administrator Gmail for POM POM GROUP. */
-const AUTHORIZED_ADMIN_EMAIL = 'ftake810@gmail.com';
 const ADS_PER_VIDEO = 5;
 
 const PLATFORM_AD_URLS: readonly string[] = [
@@ -66,8 +64,19 @@ function pickConsistentAdUrls(videoId: string, count = ADS_PER_VIDEO): string[] 
   return arr.slice(0, Math.min(count, arr.length));
 }
 
-function isAuthorizedAdminEmail(email: string): boolean {
-  return normalizeEmail(email) === AUTHORIZED_ADMIN_EMAIL;
+/**
+ * Reads the authorized admin email strictly from the server-side environment secret (`env.ADMIN_EMAIL`).
+ * Never hardcoded in source code and never returned in API responses.
+ */
+function getConfiguredAdminEmail(env: WorkerEnv): string | null {
+  const raw = (env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  return raw && isValidEmail(raw) ? raw : null;
+}
+
+function isAuthorizedAdminEmail(env: WorkerEnv, email: string): boolean {
+  const configured = getConfiguredAdminEmail(env);
+  if (!configured) return false;
+  return constantTimeEqualText(normalizeEmail(email), configured);
 }
 
 const REQUIRED_TABLES = [
@@ -517,9 +526,9 @@ async function toPublicUser(env: WorkerEnv, row: DbUserRow): Promise<PublicUserP
     logSafeError('toPublicUser_subscriptions', '/api/auth', 'SELECT', err);
   }
 
-  // Enforce sole authorized admin email on every serialized user payload
+  // Enforce server-secret authorized admin email on every serialized user payload
   const safeRole =
-    row.role === 'admin' && !isAuthorizedAdminEmail(row.email) ? 'user' : row.role;
+    row.role === 'admin' && !isAuthorizedAdminEmail(env, row.email) ? 'user' : row.role;
 
   return {
     id: row.id,
@@ -585,18 +594,18 @@ async function getAuthenticatedUser(env: WorkerEnv, request: Request): Promise<D
 }
 
 function hasEnvAdminConfigured(env: WorkerEnv): boolean {
-  const configuredEmail = normalizeEmail(env.ADMIN_EMAIL ?? AUTHORIZED_ADMIN_EMAIL);
-  return (
-    configuredEmail === AUTHORIZED_ADMIN_EMAIL &&
-    Boolean(env.ADMIN_PASSWORD && env.ADMIN_PASSWORD.length >= 8)
+  return Boolean(
+    getConfiguredAdminEmail(env) && env.ADMIN_PASSWORD && env.ADMIN_PASSWORD.length >= 8
   );
 }
 
 async function adminExistsInDb(env: WorkerEnv): Promise<boolean> {
+  const configuredEmail = getConfiguredAdminEmail(env);
+  if (!configuredEmail) return false;
   const existing = await env.DB.prepare(
     `SELECT id FROM users WHERE role = 'admin' AND LOWER(email) = ? LIMIT 1`
   )
-    .bind(AUTHORIZED_ADMIN_EMAIL)
+    .bind(configuredEmail)
     .first<{ id: string }>();
   return Boolean(existing);
 }
@@ -678,13 +687,14 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   // AUTH: Admin setup status (used for first-run admin claim when secrets unset)
   // ---------------------------------------------------------------------------
   if (path === '/api/auth/admin-setup-status' && method === 'GET') {
+    const hasConfiguredEmail = Boolean(getConfiguredAdminEmail(env));
     const envConfigured = hasEnvAdminConfigured(env);
     const dbHasAdmin = await adminExistsInDb(env);
     return jsonResponse(
       {
         envAdminConfigured: envConfigured,
         hasAdminAccount: envConfigured || dbHasAdmin,
-        canClaimAdmin: !envConfigured && !dbHasAdmin,
+        canClaimAdmin: hasConfiguredEmail && !envConfigured && !dbHasAdmin,
       },
       { headers: cors }
     );
@@ -694,15 +704,18 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   // AUTH: One-time first-run Admin setup (locks itself permanently once claimed)
   // ---------------------------------------------------------------------------
   if (path === '/api/auth/setup-admin' && method === 'POST') {
+    if (!getConfiguredAdminEmail(env)) {
+      return jsonResponse({ error: 'Access Denied.' }, { status: 403, headers: cors });
+    }
     if (hasEnvAdminConfigured(env)) {
       return jsonResponse(
-        { error: 'Admin account is already configured via server secrets.' },
+        { error: 'Administrator setup is unavailable.' },
         { status: 403, headers: cors }
       );
     }
     if (await adminExistsInDb(env)) {
       return jsonResponse(
-        { error: 'Administrator account has already been created.' },
+        { error: 'Administrator setup is unavailable.' },
         { status: 403, headers: cors }
       );
     }
@@ -727,11 +740,8 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     if (!isValidEmail(email)) {
       return jsonResponse({ error: 'Enter a valid email address.' }, { status: 400, headers: cors });
     }
-    if (!isAuthorizedAdminEmail(email)) {
-      return jsonResponse(
-        { error: 'Only the authorized administrator email can hold the Admin role.' },
-        { status: 403, headers: cors }
-      );
+    if (!isAuthorizedAdminEmail(env, email)) {
+      return jsonResponse({ error: 'Access Denied.' }, { status: 403, headers: cors });
     }
     if (!isValidMobile(mobile)) {
       return jsonResponse({ error: 'Enter a valid mobile number.' }, { status: 400, headers: cors });
@@ -816,13 +826,10 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       return jsonResponse({ error: 'Passwords do not match.' }, { status: 400, headers: cors });
     }
 
-    // Reserve the sole authorized admin email from public registration
-    if (isAuthorizedAdminEmail(email)) {
+    // Silently prevent registering the server-configured admin email without revealing its status
+    if (isAuthorizedAdminEmail(env, email)) {
       return jsonResponse(
-        {
-          error:
-            'This email address is reserved for the authorized administrator. Please sign in instead.',
-        },
+        { error: 'An account with this email already exists.' },
         { status: 409, headers: cors }
       );
     }
@@ -897,11 +904,13 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     const identifier =
       loginMethod === 'email' ? normalizeEmail(rawIdentifier) : normalizeMobile(rawIdentifier);
 
-    // Server-configured admin login (ONLY allowed for ftake810@gmail.com + ADMIN_PASSWORD secret)
+    // Server-configured admin login (strictly requires matching env.ADMIN_EMAIL & env.ADMIN_PASSWORD secrets)
+    const configuredAdminEmail = getConfiguredAdminEmail(env);
     if (
+      configuredAdminEmail &&
       hasEnvAdminConfigured(env) &&
       loginMethod === 'email' &&
-      constantTimeEqualText(identifier, AUTHORIZED_ADMIN_EMAIL)
+      constantTimeEqualText(identifier, configuredAdminEmail)
     ) {
       const passwordOk = constantTimeEqualText(password, env.ADMIN_PASSWORD!);
       if (!passwordOk) {
@@ -1487,15 +1496,15 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   }
 
   // ---------------------------------------------------------------------------
-  // ADMIN: Strictly server-verified role === 'admin' AND email === ftake810@gmail.com
+  // ADMIN: Strictly server-verified role === 'admin' matching env.ADMIN_EMAIL secret
   // ---------------------------------------------------------------------------
   if (path.startsWith('/api/admin/')) {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
       return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
     }
-    if (user.role !== 'admin' || !isAuthorizedAdminEmail(user.email)) {
-      return jsonResponse({ error: 'Administrator permission required.' }, { status: 403, headers: cors });
+    if (user.role !== 'admin' || !isAuthorizedAdminEmail(env, user.email)) {
+      return jsonResponse({ error: 'Access Denied.' }, { status: 403, headers: cors });
     }
 
     if (path === '/api/admin/overview' && method === 'GET') {

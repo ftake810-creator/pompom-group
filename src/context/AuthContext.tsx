@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { API_CONFIG } from '../services/apiConfig';
 import { apiRequest } from '../services/apiClient';
-import { AUTHORIZED_ADMIN_EMAIL } from '../utils/adPool';
 import type { UserProfile, UserRole } from '../types';
 
 interface LoginCredentials {
@@ -42,7 +41,7 @@ interface AuthContextValue {
   sessionChecking: boolean;
   authLoading: boolean;
   authError: string | null;
-  /** True ONLY when zero admin accounts exist and ADMIN_EMAIL/ADMIN_PASSWORD secrets are unset. */
+  /** True ONLY when the backend reports one-time admin initialization is permitted. */
   canClaimAdmin: boolean;
   clearAuthError: () => void;
   refreshSession: () => Promise<void>;
@@ -237,13 +236,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Single authoritative frontend flag: only true when backend explicitly verified admin role for ftake810@gmail.com.
-  const isAdmin = Boolean(
-    user &&
-      user.verifiedByBackend === true &&
-      user.role === 'admin' &&
-      user.email.trim().toLowerCase() === AUTHORIZED_ADMIN_EMAIL
-  );
+  // Single authoritative frontend flag: only true when backend explicitly verified admin role.
+  const isAdmin = Boolean(user && user.verifiedByBackend === true && user.role === 'admin');
 
   return (
     <AuthContext.Provider

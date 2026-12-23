@@ -252,36 +252,59 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(text).not.toContain(secretPw);
   });
 
-  it('supports one-time first-run admin setup, locks out repeats, and persists HttpOnly cookie session', async () => {
+  it('supports one-time first-run admin setup strictly via server ADMIN_EMAIL secret, locks out repeats, and persists HttpOnly cookie session', async () => {
     const { db, raw } = createSqliteD1Adapter(schemaSql);
-    const env: WorkerEnv = { DB: db };
+    const configuredSecretEmail = 'owner-secret@test.local';
 
-    // 1. Fresh DB allows one-time admin claim
+    // 0. Without env.ADMIN_EMAIL secret configured, no account can claim admin
+    const unsetEnv: WorkerEnv = { DB: db };
+    const unsetStatus = await apiCall(unsetEnv, '/api/auth/admin-setup-status');
+    const unsetJson = (await unsetStatus.json()) as { canClaimAdmin: boolean };
+    expect(unsetJson.canClaimAdmin).toBe(false);
+    const unsetSetup = await apiCall(unsetEnv, '/api/auth/setup-admin', {
+      method: 'POST',
+      body: {
+        fullName: 'Attempt',
+        email: configuredSecretEmail,
+        mobile: '+8801700000008',
+        password: 'StrongAdminPassword!1',
+        confirmPassword: 'StrongAdminPassword!1',
+      },
+    });
+    expect(unsetSetup.status).toBe(403);
+
+    const env: WorkerEnv = { DB: db, ADMIN_EMAIL: configuredSecretEmail };
+
+    // 1. With ADMIN_EMAIL set and no admin row yet, one-time claim is permitted without revealing the email
     const statusRes1 = await apiCall(env, '/api/auth/admin-setup-status');
     expect(statusRes1.status).toBe(200);
-    const status1 = (await statusRes1.json()) as { canClaimAdmin: boolean; hasAdminAccount: boolean };
+    const status1Text = await statusRes1.text();
+    expect(status1Text).not.toContain(configuredSecretEmail);
+    const status1 = JSON.parse(status1Text) as { canClaimAdmin: boolean; hasAdminAccount: boolean };
     expect(status1.canClaimAdmin).toBe(true);
     expect(status1.hasAdminAccount).toBe(false);
 
-    // 1.5 Reject non-authorized email on first-run admin setup (only ftake810@gmail.com allowed)
+    // 1.5 Reject non-matching email on first-run admin setup with generic Access Denied
     const unauthorizedSetup = await apiCall(env, '/api/auth/setup-admin', {
       method: 'POST',
       body: {
         fullName: 'Unauthorized User',
-        email: 'owner@pompomgroup.example',
+        email: 'other@pompomgroup.example',
         mobile: '+8801700000008',
         password: 'StrongAdminPassword!1',
         confirmPassword: 'StrongAdminPassword!1',
       },
     });
     expect(unauthorizedSetup.status).toBe(403);
+    const unauthText = await unauthorizedSetup.text();
+    expect(unauthText).not.toContain(configuredSecretEmail);
 
-    // 2. Claim admin account strictly with authorized Gmail ftake810@gmail.com
+    // 2. Claim admin account strictly with matching server-secret email
     const setupRes = await apiCall(env, '/api/auth/setup-admin', {
       method: 'POST',
       body: {
         fullName: 'Site Owner',
-        email: 'ftake810@gmail.com',
+        email: configuredSecretEmail,
         mobile: '+8801700000009',
         password: 'StrongAdminPassword!1',
         confirmPassword: 'StrongAdminPassword!1',
@@ -298,12 +321,12 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
 
     const setupData = (await setupRes.json()) as { user: { role: string; email: string } };
     expect(setupData.user.role).toBe('admin');
-    expect(setupData.user.email).toBe('ftake810@gmail.com');
+    expect(setupData.user.email).toBe(configuredSecretEmail);
 
     // Password is stored as PBKDF2-SHA256 hash, never plaintext
     const storedAdmin = raw
       .query(`SELECT password_hash FROM users WHERE email = ?`)
-      .get('ftake810@gmail.com') as { password_hash: string };
+      .get(configuredSecretEmail) as { password_hash: string };
     expect(storedAdmin.password_hash.startsWith('pbkdf2_sha256$100000$')).toBe(true);
     expect(storedAdmin.password_hash).not.toContain('StrongAdminPassword!1');
 
@@ -520,47 +543,43 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(afterLogout.status).toBe(401);
   });
 
-  it('supports ADMIN_PASSWORD secret strictly for ftake810@gmail.com, rejects ADMIN_EMAIL override, and reserves admin email from public registration', async () => {
-    const { db } = createSqliteD1Adapter(schemaSql);
-
-    // Setting ADMIN_EMAIL to any other address cannot grant admin privileges
-    const badEnv: WorkerEnv = {
-      DB: db,
-      ADMIN_EMAIL: 'chief@pompomgroup.example',
-      ADMIN_PASSWORD: 'SecretAdminPassword#99',
-    };
-    const badEnvStatus = await apiCall(badEnv, '/api/auth/admin-setup-status');
-    const badEnvJson = (await badEnvStatus.json()) as { envAdminConfigured: boolean };
-    expect(badEnvJson.envAdminConfigured).toBe(false);
+  it('supports server-secret ADMIN_EMAIL / ADMIN_PASSWORD privately without exposing admin email in responses', async () => {
+    const { db, raw } = createSqliteD1Adapter(schemaSql);
+    const secretAdminEmail = 'private-owner@test.local';
 
     const env: WorkerEnv = {
       DB: db,
-      ADMIN_EMAIL: 'ftake810@gmail.com',
+      ADMIN_EMAIL: secretAdminEmail,
       ADMIN_PASSWORD: 'SecretAdminPassword#99',
       ADMIN_NAME: 'POM POM Admin',
     };
 
-    // Public claim is disabled when secrets are configured for ftake810@gmail.com
+    // Public claim is disabled when secrets are configured and email is never returned
     const statusRes = await apiCall(env, '/api/auth/admin-setup-status');
-    const status = (await statusRes.json()) as {
+    const statusText = await statusRes.text();
+    expect(statusText).not.toContain(secretAdminEmail);
+    const status = JSON.parse(statusText) as {
       envAdminConfigured: boolean;
       canClaimAdmin: boolean;
     };
     expect(status.envAdminConfigured).toBe(true);
     expect(status.canClaimAdmin).toBe(false);
 
-    // Registering a normal user with ftake810@gmail.com is blocked (409)
+    // Registering with the secret admin email returns a generic 409 without revealing admin status
     const hijackRes = await apiCall(env, '/api/auth/register', {
       method: 'POST',
       body: {
         fullName: 'Hijack Attempt',
-        email: 'ftake810@gmail.com',
+        email: secretAdminEmail,
         mobile: '0000000000',
         password: 'OtherPassword123',
         confirmPassword: 'OtherPassword123',
       },
     });
     expect(hijackRes.status).toBe(409);
+    const hijackBody = (await hijackRes.json()) as { error: string };
+    expect(hijackBody.error).toBe('An account with this email already exists.');
+    expect(hijackBody.error.toLowerCase()).not.toContain('admin');
 
     // Normal user registers using 0000000000 first to test mobile collision guard
     const normalRes = await apiCall(env, '/api/auth/register', {
@@ -574,24 +593,41 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
       },
     });
     expect(normalRes.status).toBe(201);
+    const normalCookie = extractSessionCookie(normalRes);
 
-    // Admin login with wrong password fails
+    // Normal user hitting admin route gets Access Denied (403)
+    const deniedRes = await apiCall(env, '/api/admin/overview', { cookie: normalCookie });
+    expect(deniedRes.status).toBe(403);
+    const deniedBody = (await deniedRes.json()) as { error: string };
+    expect(deniedBody.error).toBe('Access Denied.');
+
+    // Even if a mismatched DB row somehow has role='admin', backend downgrades it to 'user' and denies /api/admin/*
+    raw
+      .query(`UPDATE users SET role = 'admin' WHERE email = ?`)
+      .run('normal@example.com');
+    const downgradedMe = await apiCall(env, '/api/auth/session', { cookie: normalCookie });
+    const downgradedBody = (await downgradedMe.json()) as { user: { role: string } };
+    expect(downgradedBody.user.role).toBe('user');
+    const stillDenied = await apiCall(env, '/api/admin/overview', { cookie: normalCookie });
+    expect(stillDenied.status).toBe(403);
+
+    // Admin login with wrong password fails generically
     const wrongAdmin = await apiCall(env, '/api/auth/login', {
       method: 'POST',
       body: {
         method: 'email',
-        identifier: 'ftake810@gmail.com',
+        identifier: secretAdminEmail,
         password: 'WrongPassword',
       },
     });
     expect(wrongAdmin.status).toBe(401);
 
-    // Admin login with secret password succeeds cleanly despite 0000000000 being taken
+    // Admin login with secret email + password succeeds cleanly despite 0000000000 being taken
     const adminLogin = await apiCall(env, '/api/auth/login', {
       method: 'POST',
       body: {
         method: 'email',
-        identifier: 'ftake810@gmail.com',
+        identifier: secretAdminEmail,
         password: 'SecretAdminPassword#99',
       },
     });
@@ -599,7 +635,7 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     const adminCookie = extractSessionCookie(adminLogin);
     const adminData = (await adminLogin.json()) as { user: { role: string; email: string } };
     expect(adminData.user.role).toBe('admin');
-    expect(adminData.user.email).toBe('ftake810@gmail.com');
+    expect(adminData.user.email).toBe(secretAdminEmail);
 
     const usersRes = await apiCall(env, '/api/admin/users', { cookie: adminCookie });
     expect(usersRes.status).toBe(200);

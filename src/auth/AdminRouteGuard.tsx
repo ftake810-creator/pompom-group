@@ -41,10 +41,9 @@ export function AdminRouteGuard({ children }: AdminRouteGuardProps) {
           <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#ED073B]/15 text-[#FF426B]">
             <ShieldAlert className="h-7 w-7" />
           </span>
-          <h1 className="mt-5 text-2xl font-bold text-white">Unauthorized Access</h1>
+          <h1 className="mt-5 text-2xl font-bold text-white">Access Denied</h1>
           <p className="mt-2.5 text-sm leading-relaxed text-[#CCCCCC]">
-            This area is restricted to the backend-verified administrator account. Your current
-            account ({user.role}) does not have administrator permissions.
+            Access denied. You do not have permission to view this page.
           </p>
           <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
             <Link

@@ -1,8 +1,5 @@
 import type { AdSlot } from '../types';
 
-/** Sole authorized administrator Gmail for POM POM GROUP. */
-export const AUTHORIZED_ADMIN_EMAIL = 'ftake810@gmail.com';
-
 /** Number of unique ads automatically assigned to every video. */
 export const ADS_PER_VIDEO = 5;
 
