@@ -80,6 +80,30 @@ async function apiCall(
 describe('POM POM GROUP independent Worker + D1 authentication', () => {
   const schemaSql = loadSchema();
 
+  it('reports real D1 binding and schema readiness on /api/health', async () => {
+    // Missing DB binding returns 503
+    const missingDbRes = await apiCall({} as WorkerEnv, '/api/health');
+    expect(missingDbRes.status).toBe(503);
+    const missingDb = (await missingDbRes.json()) as { ok: boolean; dbBound: boolean };
+    expect(missingDb.ok).toBe(false);
+    expect(missingDb.dbBound).toBe(false);
+
+    // Migrated DB returns 200 with dbBound: true & schemaReady: true
+    const { db } = createSqliteD1Adapter(schemaSql);
+    const okRes = await apiCall({ DB: db }, '/api/health');
+    expect(okRes.status).toBe(200);
+    const okBody = (await okRes.json()) as {
+      ok: boolean;
+      database: string;
+      dbBound: boolean;
+      schemaReady: boolean;
+    };
+    expect(okBody.ok).toBe(true);
+    expect(okBody.database).toBe('pom-pom-group-db');
+    expect(okBody.dbBound).toBe(true);
+    expect(okBody.schemaReady).toBe(true);
+  });
+
   it('supports one-time first-run admin setup, locks out repeats, and persists HttpOnly cookie session', async () => {
     const { db, raw } = createSqliteD1Adapter(schemaSql);
     const env: WorkerEnv = { DB: db };

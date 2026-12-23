@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "pom-pom-group-db",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "22c149a2-f0bf-424c-b7a7-d72941b83a03",
       "migrations_dir": "migrations"
     }
   ]

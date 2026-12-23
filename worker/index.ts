@@ -251,9 +251,53 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     return jsonResponse({ error: 'Cross-origin request rejected.' }, { status: 403, headers: cors });
   }
 
-  // Health check
+  // Health check (verifies DB binding and D1 schema readiness without leaking secrets)
   if (path === '/api/health' && method === 'GET') {
-    return jsonResponse({ ok: true, service: 'pom-pom-group-api' }, { headers: cors });
+    if (!env.DB) {
+      return jsonResponse(
+        {
+          ok: false,
+          service: 'pom-pom-group-api',
+          database: 'pom-pom-group-db',
+          dbBound: false,
+          schemaReady: false,
+        },
+        { status: 503, headers: cors }
+      );
+    }
+    try {
+      const table = await env.DB.prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users' LIMIT 1`
+      ).first<{ name: string }>();
+      return jsonResponse(
+        {
+          ok: true,
+          service: 'pom-pom-group-api',
+          database: 'pom-pom-group-db',
+          dbBound: true,
+          schemaReady: Boolean(table),
+        },
+        { headers: cors }
+      );
+    } catch {
+      return jsonResponse(
+        {
+          ok: false,
+          service: 'pom-pom-group-api',
+          database: 'pom-pom-group-db',
+          dbBound: true,
+          schemaReady: false,
+        },
+        { status: 500, headers: cors }
+      );
+    }
+  }
+
+  if (!env.DB) {
+    return jsonResponse(
+      { error: 'Cloudflare D1 database binding (DB) is not configured on this Worker.' },
+      { status: 503, headers: cors }
+    );
   }
 
   // ---------------------------------------------------------------------------

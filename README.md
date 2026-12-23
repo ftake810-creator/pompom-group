@@ -56,18 +56,14 @@ bun install --frozen-lockfile
 bun run build
 ```
 
-### 2. Create your dedicated D1 database
-```bash
-npx wrangler login
-npx wrangler d1 create pom-pom-group-db
-```
-Copy the printed `database_id` into `wrangler.jsonc`:
+### 2. Connected D1 database (`wrangler.jsonc`)
+`pom-pom-group-db` is bound as `DB`:
 ```jsonc
 "d1_databases": [
   {
     "binding": "DB",
     "database_name": "pom-pom-group-db",
-    "database_id": "<PASTE_YOUR_REAL_DATABASE_ID>",
+    "database_id": "22c149a2-f0bf-424c-b7a7-d72941b83a03",
     "migrations_dir": "migrations"
   }
 ]
@@ -118,7 +114,8 @@ If the build succeeds (`vite build`) but deployment fails with **HTTP 401 Unauth
    - Remove any conflicting `CLOUDFLARE_API_KEY` / `CLOUDFLARE_EMAIL` variables, or re-run `npx wrangler logout && npx wrangler login` locally.
 3. **Confirm Worker name & D1 database ID in `wrangler.jsonc`**:
    - `"name"` must match your existing Cloudflare Worker (`pom-pom-group-frontend`).
-   - Replace `"REPLACE_WITH_YOUR_D1_DATABASE_ID"` with the real UUID returned by `npx wrangler d1 create pom-pom-group-db` before running `wrangler deploy`.
+   - `"database_id"` is already set to `22c149a2-f0bf-424c-b7a7-d72941b83a03` (`pom-pom-group-db`, binding `DB`).
+   - After deploying, open `/api/health` on your Worker URL and confirm `{ "ok": true, "dbBound": true, "schemaReady": true }`.
 
 ---
 
