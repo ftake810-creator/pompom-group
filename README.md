@@ -23,8 +23,8 @@ Designed for **free public deployment on Cloudflare Pages** with clean backend s
 
 ```text
 ├── public/
-│   ├── _headers                # Security & static asset caching headers for Cloudflare Pages
-│   └── _redirects              # SPA fallback (/* /index.html 200) for React Router
+│   └── _headers                # Security & static asset caching headers for Cloudflare
+├── wrangler.jsonc              # Cloudflare Workers Static Assets SPA fallback config
 ├── src/
 │   ├── admin/
 │   │   ├── AdminAdsAndSettings.tsx

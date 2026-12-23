@@ -1,0 +1,10 @@
+{
+  "name": "pom-pom-group-frontend",
+  "compatibility_date": "2026-12-22",
+  // Assets-only Worker: omit "main" and "assets.binding" because there is no Worker script.
+  // If you later add a Worker "main" entry point, you can add "binding": "ASSETS" here.
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}
