@@ -20,6 +20,9 @@ import { usePlatform } from '../context/PlatformContext';
 import { AdUnlockModal } from '../video/AdUnlockModal';
 import { VideoCard } from '../video/VideoCard';
 import { VideoPlayer } from '../video/VideoPlayer';
+import { API_CONFIG } from '../services/apiConfig';
+import { apiRequest } from '../services/apiClient';
+import { ADS_PER_VIDEO, selectConsistentAdUrlsForVideo } from '../utils/adPool';
 import { formatCompactNumber, formatCurrencyBdt, formatDateShort, getRemainingMinutes } from '../utils/format';
 import type { ContentReport } from '../types';
 
@@ -42,6 +45,8 @@ export function VideoDetailsPage() {
     recordWatchHistory,
     addComment,
     submitReport,
+    setUnlockSession,
+    setVideoAssignedAds,
     pushToast,
   } = usePlatform();
 
@@ -53,13 +58,70 @@ export function VideoDetailsPage() {
   const [commentText, setCommentText] = useState('');
   const [reportReason, setReportReason] = useState<ContentReport['reason']>('safety');
   const [reportDetails, setReportDetails] = useState('');
+  const [fetchedAdUrls, setFetchedAdUrls] = useState<string[] | null>(null);
 
   useEffect(() => {
     if (video) {
       recordWatchHistory(video.id);
     }
+    setFetchedAdUrls(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [video?.id]);
+
+  // Fetch the video's persisted 5 unique ad URLs from D1 Worker (keeps existing local fallback if offline).
+  useEffect(() => {
+    if (!video || video.accessType === 'premium') return;
+    let cancelled = false;
+    void apiRequest<{ assignedAdUrls?: string[] }>(API_CONFIG.endpoints.videos.ads(video.id), {
+      method: 'GET',
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const urls = Array.isArray(res?.assignedAdUrls)
+          ? res.assignedAdUrls.filter((u): u is string => typeof u === 'string' && u.startsWith('https://'))
+          : [];
+        if (urls.length === ADS_PER_VIDEO) {
+          setFetchedAdUrls(urls);
+          setVideoAssignedAds(video.id, urls);
+        }
+      })
+      .catch(() => {
+        // Keep existing consistent assignedAdUrls from PlatformContext
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [video?.id, video?.accessType]);
+
+  // Restore server-saved completed unlock session so users aren't forced to revisit completed ads.
+  useEffect(() => {
+    if (!video || !user || video.accessType === 'premium') return;
+    let cancelled = false;
+    void apiRequest<{ completedAdIds?: string[]; unlockedUntil?: string | null }>(
+      API_CONFIG.endpoints.adUnlock.sessionStatus(video.id),
+      { method: 'GET' }
+    )
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.unlockedUntil && getRemainingMinutes(res.unlockedUntil) > 0) {
+          setUnlockSession({
+            videoId: video.id,
+            groupId: video.adGroupId ?? 'grp-standard',
+            completedAdIds: Array.isArray(res.completedAdIds) ? res.completedAdIds : [],
+            unlockedUntil: res.unlockedUntil,
+            serverVerified: true,
+            linkVisitOnly: true,
+            previewMode: false,
+          });
+        }
+      })
+      .catch(() => {
+        // Keep locally persisted unlock session
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [video?.id, video?.accessType, user?.id]);
 
   const relatedVideos = useMemo(() => {
     if (!video) return [];
@@ -85,13 +147,21 @@ export function VideoDetailsPage() {
     );
   }
 
+  const assignedAdUrls = useMemo(() => {
+    if (fetchedAdUrls && fetchedAdUrls.length === ADS_PER_VIDEO) {
+      return fetchedAdUrls;
+    }
+    if (video.assignedAdUrls && video.assignedAdUrls.length === ADS_PER_VIDEO) {
+      return video.assignedAdUrls;
+    }
+    return selectConsistentAdUrlsForVideo(video.id, ADS_PER_VIDEO);
+  }, [fetchedAdUrls, video.assignedAdUrls, video.id]);
+
   const unlockSession = unlockedSessions[video.id];
   const hasActiveAdUnlock = Boolean(unlockSession && getRemainingMinutes(unlockSession.unlockedUntil) > 0);
   const hasPurchased = Boolean(user?.purchasedVideoIds.includes(video.id));
   const isUnlocked =
-    video.accessType === 'free' ||
-    (video.accessType === 'ad_gated' && hasActiveAdUnlock) ||
-    (video.accessType === 'premium' && hasPurchased);
+    video.accessType === 'premium' ? hasPurchased : hasActiveAdUnlock;
 
   const isLiked = likedVideoIds.includes(video.id);
   const isSaved = savedVideoIds.includes(video.id);
@@ -270,7 +340,7 @@ export function VideoDetailsPage() {
               </Link>
 
               <div className="flex items-center gap-2.5">
-                {video.accessType === 'ad_gated' && !isUnlocked && (
+                {video.accessType !== 'premium' && !isUnlocked && (
                   <button
                     type="button"
                     onClick={() => setUnlockModalOpen(true)}
@@ -383,6 +453,7 @@ export function VideoDetailsPage() {
       <AdUnlockModal
         open={unlockModalOpen}
         video={video}
+        assignedAdUrls={assignedAdUrls}
         onClose={() => setUnlockModalOpen(false)}
         onUnlocked={() => setUnlockModalOpen(false)}
       />

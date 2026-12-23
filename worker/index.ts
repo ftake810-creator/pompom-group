@@ -17,6 +17,59 @@ const AVATAR_TONES = [
   'from-[#C81D4E] to-[#26121C]',
 ];
 
+/** Sole authorized administrator Gmail for POM POM GROUP. */
+const AUTHORIZED_ADMIN_EMAIL = 'ftake810@gmail.com';
+const ADS_PER_VIDEO = 5;
+
+const PLATFORM_AD_URLS: readonly string[] = [
+  'https://arwf.org/4/268e1645e2ede4000fc61453e86fca74',
+  'https://auctionr.org/4/931f2541af80c6c6e5d06dd24fcadfb4',
+  'https://auctionr.org/4/9d52a84cdfb6ee6230ce78f4c984391c',
+  'https://asiafilm.org/4/2c1e1bb91c12e81780e7491f051473df',
+  'https://auctionr.org/4/1a25dcded776850c679bf930fef410ce',
+  'https://asiafilm.org/4/c133f85ee844bb9b38d4ba07495b9f30',
+  'https://asiafilm.org/4/3bd80e4a46fc298c2401cc0798e0e870',
+  'https://asiafilm.org/4/4afe6519d68bdd1362edcd80ecfa3057',
+  'https://asiafilm.org/4/0c01dd0141ed410962c5b4a9eb0a86c8',
+  'https://auctionr.org/4/93b175fb00b5407f2dfa6456ae852e7c',
+  'https://asiafilm.org/4/2f2c61836d6e9328ab3485b65d8b3fae',
+];
+
+function pickRandomUniqueAdUrls(count = ADS_PER_VIDEO): string[] {
+  const arr = [...PLATFORM_AD_URLS];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    const j = buf[0] % (i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr.slice(0, Math.min(count, arr.length));
+}
+
+function pickConsistentAdUrls(videoId: string, count = ADS_PER_VIDEO): string[] {
+  let seed = 2166136261;
+  for (let i = 0; i < videoId.length; i++) {
+    seed ^= videoId.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  const nextRand = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return ((seed >>> 0) % 1_000_000) / 1_000_000;
+  };
+  const arr = [...PLATFORM_AD_URLS];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr.slice(0, Math.min(count, arr.length));
+}
+
+function isAuthorizedAdminEmail(email: string): boolean {
+  return normalizeEmail(email) === AUTHORIZED_ADMIN_EMAIL;
+}
+
 const REQUIRED_TABLES = [
   'users',
   'sessions',
@@ -100,6 +153,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     download_allowed INTEGER NOT NULL DEFAULT 0,
     age_restricted INTEGER NOT NULL DEFAULT 0,
     ad_group_id TEXT,
+    assigned_ad_urls_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('approved', 'pending', 'rejected', 'removed')),
     consent_declared INTEGER NOT NULL DEFAULT 0,
     protected_stream_key TEXT,
@@ -203,6 +257,37 @@ async function ensureRequiredSchema(db: WorkerEnv['DB']): Promise<void> {
   for (const statement of SCHEMA_STATEMENTS) {
     await db.prepare(statement).run();
   }
+
+  // Safely add assigned_ad_urls_json on pre-existing D1 databases without deleting data
+  const columns = await db.prepare(`PRAGMA table_info(videos)`).all<{ name: string }>();
+  const hasAssignedAds = columns.results.some((c) => c.name === 'assigned_ad_urls_json');
+  if (!hasAssignedAds) {
+    await db
+      .prepare(`ALTER TABLE videos ADD COLUMN assigned_ad_urls_json TEXT NOT NULL DEFAULT '[]'`)
+      .run();
+  }
+
+  // Seed all 11 platform advertisement URLs idempotently (never deletes/overwrites existing slots)
+  for (let i = 0; i < PLATFORM_AD_URLS.length; i++) {
+    const adUrl = PLATFORM_AD_URLS[i];
+    const num = String(i + 1).padStart(2, '0');
+    let host = 'Partner Network';
+    try {
+      host = new URL(adUrl).hostname;
+    } catch {
+      // keep default
+    }
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO advertisements (
+           id, group_id, sort_order, title_en, title_bn, network_name, target_url,
+           enabled, required_ads, countdown_seconds, unlock_duration_minutes
+         ) VALUES (?, 'grp-standard', ?, ?, ?, ?, ?, 1, 5, 5, 60)`
+      )
+      .bind(`ad-pool-${num}`, i + 1, `Sponsor Link ${num}`, `স্পনসর লিংক ${num}`, host, adUrl)
+      .run();
+  }
+
   initializedDbs.add(db);
 }
 
@@ -432,13 +517,17 @@ async function toPublicUser(env: WorkerEnv, row: DbUserRow): Promise<PublicUserP
     logSafeError('toPublicUser_subscriptions', '/api/auth', 'SELECT', err);
   }
 
+  // Enforce sole authorized admin email on every serialized user payload
+  const safeRole =
+    row.role === 'admin' && !isAuthorizedAdminEmail(row.email) ? 'user' : row.role;
+
   return {
     id: row.id,
     fullName: row.full_name,
     email: row.email,
     mobile: row.mobile,
     avatarTone: row.avatar_tone || AVATAR_TONES[0],
-    role: row.role,
+    role: safeRole,
     status: row.status,
     joinedAt: (row.created_at ?? new Date().toISOString()).slice(0, 10),
     membershipPlanId: row.membership_plan_id ?? undefined,
@@ -496,13 +585,19 @@ async function getAuthenticatedUser(env: WorkerEnv, request: Request): Promise<D
 }
 
 function hasEnvAdminConfigured(env: WorkerEnv): boolean {
-  return Boolean(env.ADMIN_EMAIL?.trim() && env.ADMIN_PASSWORD && env.ADMIN_PASSWORD.length >= 8);
+  const configuredEmail = normalizeEmail(env.ADMIN_EMAIL ?? AUTHORIZED_ADMIN_EMAIL);
+  return (
+    configuredEmail === AUTHORIZED_ADMIN_EMAIL &&
+    Boolean(env.ADMIN_PASSWORD && env.ADMIN_PASSWORD.length >= 8)
+  );
 }
 
 async function adminExistsInDb(env: WorkerEnv): Promise<boolean> {
   const existing = await env.DB.prepare(
-    `SELECT id FROM users WHERE role = 'admin' LIMIT 1`
-  ).first<{ id: string }>();
+    `SELECT id FROM users WHERE role = 'admin' AND LOWER(email) = ? LIMIT 1`
+  )
+    .bind(AUTHORIZED_ADMIN_EMAIL)
+    .first<{ id: string }>();
   return Boolean(existing);
 }
 
@@ -632,6 +727,12 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     if (!isValidEmail(email)) {
       return jsonResponse({ error: 'Enter a valid email address.' }, { status: 400, headers: cors });
     }
+    if (!isAuthorizedAdminEmail(email)) {
+      return jsonResponse(
+        { error: 'Only the authorized administrator email can hold the Admin role.' },
+        { status: 403, headers: cors }
+      );
+    }
     if (!isValidMobile(mobile)) {
       return jsonResponse({ error: 'Enter a valid mobile number.' }, { status: 400, headers: cors });
     }
@@ -715,10 +816,13 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       return jsonResponse({ error: 'Passwords do not match.' }, { status: 400, headers: cors });
     }
 
-    // Reserve server-configured ADMIN_EMAIL from public registration
-    if (hasEnvAdminConfigured(env) && email === normalizeEmail(env.ADMIN_EMAIL!)) {
+    // Reserve the sole authorized admin email from public registration
+    if (isAuthorizedAdminEmail(email)) {
       return jsonResponse(
-        { error: 'This email address is reserved. Please sign in instead.' },
+        {
+          error:
+            'This email address is reserved for the authorized administrator. Please sign in instead.',
+        },
         { status: 409, headers: cors }
       );
     }
@@ -793,11 +897,11 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     const identifier =
       loginMethod === 'email' ? normalizeEmail(rawIdentifier) : normalizeMobile(rawIdentifier);
 
-    // Server-configured admin override (takes precedence when ADMIN_EMAIL & ADMIN_PASSWORD secrets are set)
+    // Server-configured admin login (ONLY allowed for ftake810@gmail.com + ADMIN_PASSWORD secret)
     if (
       hasEnvAdminConfigured(env) &&
       loginMethod === 'email' &&
-      constantTimeEqualText(identifier, normalizeEmail(env.ADMIN_EMAIL!))
+      constantTimeEqualText(identifier, AUTHORIZED_ADMIN_EMAIL)
     ) {
       const passwordOk = constantTimeEqualText(password, env.ADMIN_PASSWORD!);
       if (!passwordOk) {
@@ -1067,23 +1171,195 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     );
   }
 
-  // Five-Ad Unlock Verification (enforces cooldown & step count against D1)
+  // Video Upload (automatically assigns 5 unique random ads from the 11-URL pool)
+  if (path === '/api/videos' && method === 'POST') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) {
+      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    }
+    const body = await readJsonBody<{
+      id?: string;
+      channelId?: string;
+      titleEn?: string;
+      titleBn?: string;
+      descriptionEn?: string;
+      descriptionBn?: string;
+      categorySlug?: string;
+      durationSec?: number;
+      accessType?: 'free' | 'ad_gated' | 'premium';
+      priceBdt?: number;
+      ageRestricted?: boolean;
+      consentDeclared?: boolean;
+    }>(request);
+
+    const titleEn = (body?.titleEn ?? '').trim();
+    if (!titleEn) {
+      return jsonResponse({ error: 'Video title is required.' }, { status: 400, headers: cors });
+    }
+
+    // Ensure uploader has a creator channel row so foreign keys succeed cleanly
+    let channelId = (body?.channelId ?? '').trim();
+    const existingChannel = channelId
+      ? await env.DB.prepare(`SELECT id FROM creators WHERE id = ? LIMIT 1`)
+          .bind(channelId)
+          .first<{ id: string }>()
+      : await env.DB.prepare(`SELECT id FROM creators WHERE owner_user_id = ? LIMIT 1`)
+          .bind(user.id)
+          .first<{ id: string }>();
+
+    if (existingChannel) {
+      channelId = existingChannel.id;
+    } else {
+      channelId = generateId('ch');
+      const handleBase = user.email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').slice(0, 18) || 'creator';
+      await env.DB.prepare(
+        `INSERT INTO creators (id, owner_user_id, name, handle, status, verified, consent_declared)
+         VALUES (?, ?, ?, ?, 'active', 0, ?)`
+      )
+        .bind(channelId, user.id, user.full_name, `@${handleBase}_${channelId.slice(-4)}`, body?.consentDeclared ? 1 : 0)
+        .run();
+    }
+
+    // Always ignore any client-provided ad list and pick 5 random unique URLs server-side
+    const assignedAdUrls = pickRandomUniqueAdUrls(ADS_PER_VIDEO);
+    const videoId = body?.id && /^[a-zA-Z0-9_-]{3,64}$/.test(body.id) ? body.id : generateId('vid');
+    const accessType =
+      body?.accessType === 'premium' || body?.accessType === 'ad_gated' ? body.accessType : 'free';
+
+    await env.DB.prepare(
+      `INSERT INTO videos (
+         id, channel_id, title_en, title_bn, description_en, description_bn,
+         duration_sec, category_slug, access_type, price_bdt, age_restricted,
+         ad_group_id, assigned_ad_urls_json, status, consent_declared
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'grp-standard', ?, 'pending', ?)`
+    )
+      .bind(
+        videoId,
+        channelId,
+        titleEn.slice(0, 160),
+        (body?.titleBn ?? titleEn).trim().slice(0, 160),
+        (body?.descriptionEn ?? '').trim().slice(0, 2000),
+        (body?.descriptionBn ?? body?.descriptionEn ?? '').trim().slice(0, 2000),
+        Math.max(0, Number(body?.durationSec ?? 0) || 0),
+        (body?.categorySlug ?? 'entertainment').trim().slice(0, 60),
+        accessType,
+        accessType === 'premium' ? Math.max(0, Number(body?.priceBdt ?? 299) || 299) : null,
+        body?.ageRestricted ? 1 : 0,
+        JSON.stringify(assignedAdUrls),
+        body?.consentDeclared ? 1 : 0
+      )
+      .run();
+
+    return jsonResponse(
+      {
+        video: {
+          id: videoId,
+          channelId,
+          titleEn,
+          titleBn: (body?.titleBn ?? titleEn).trim(),
+          accessType,
+          status: 'pending',
+          assignedAdUrls,
+        },
+      },
+      { status: 201, headers: cors }
+    );
+  }
+
+  // Get consistent 5 assigned advertisement URLs for a video
+  const videoAdsMatch = path.match(/^\/api\/videos\/([^/]+)\/ads$/);
+  if (videoAdsMatch && method === 'GET') {
+    const videoId = decodeURIComponent(videoAdsMatch[1]);
+    const videoRow = await env.DB.prepare(
+      `SELECT id, assigned_ad_urls_json FROM videos WHERE id = ? LIMIT 1`
+    )
+      .bind(videoId)
+      .first<{ id: string; assigned_ad_urls_json: string | null }>();
+
+    if (videoRow) {
+      let parsed: string[] = [];
+      try {
+        const rawArr = JSON.parse(videoRow.assigned_ad_urls_json || '[]');
+        if (Array.isArray(rawArr)) {
+          parsed = rawArr.filter((u): u is string => typeof u === 'string' && isSafeHttpUrl(u));
+        }
+      } catch {
+        parsed = [];
+      }
+      if (parsed.length < ADS_PER_VIDEO) {
+        parsed = pickRandomUniqueAdUrls(ADS_PER_VIDEO);
+        await env.DB.prepare(`UPDATE videos SET assigned_ad_urls_json = ? WHERE id = ?`)
+          .bind(JSON.stringify(parsed), videoRow.id)
+          .run();
+      }
+      return jsonResponse({ videoId, assignedAdUrls: parsed.slice(0, ADS_PER_VIDEO) }, { headers: cors });
+    }
+
+    // Consistent fallback for catalog videos not yet inserted in D1
+    return jsonResponse(
+      { videoId, assignedAdUrls: pickConsistentAdUrls(videoId, ADS_PER_VIDEO) },
+      { headers: cors }
+    );
+  }
+
+  // Get saved unlock/link-visit session for a video
+  const unlockSessionMatch = path.match(/^\/api\/ad-unlock\/session\/([^/]+)$/);
+  if (unlockSessionMatch && method === 'GET') {
+    const videoId = decodeURIComponent(unlockSessionMatch[1]);
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) {
+      return jsonResponse({ completedAdIds: [], unlockedUntil: null, verificationMode: 'link_visit' }, { headers: cors });
+    }
+    const row = await env.DB.prepare(
+      `SELECT completed_ad_ids_json, unlocked_until FROM video_unlocks
+       WHERE user_id = ? AND video_id = ? ORDER BY created_at DESC LIMIT 1`
+    )
+      .bind(user.id, videoId)
+      .first<{ completed_ad_ids_json: string | null; unlocked_until: string | null }>();
+    let completedAdIds: string[] = [];
+    try {
+      const rawArr = JSON.parse(row?.completed_ad_ids_json || '[]');
+      if (Array.isArray(rawArr)) completedAdIds = rawArr.filter((x): x is string => typeof x === 'string');
+    } catch {
+      completedAdIds = [];
+    }
+    return jsonResponse(
+      {
+        videoId,
+        completedAdIds,
+        unlockedUntil: row?.unlocked_until ?? null,
+        verificationMode: 'link_visit',
+      },
+      { headers: cors }
+    );
+  }
+
+  // Five-Ad Link-Visit Step Recording (honest: never claims verified third-party view)
   if (path === '/api/ad-unlock/step/verify' && method === 'POST') {
     const user = await getAuthenticatedUser(env, request);
-    const body = await readJsonBody<{ videoId?: string; adId?: string; stepOrder?: number }>(request);
+    const body = await readJsonBody<{
+      videoId?: string;
+      adId?: string;
+      adUrl?: string;
+      stepOrder?: number;
+    }>(request);
     const videoId = (body?.videoId ?? '').trim();
     const adId = (body?.adId ?? '').trim();
+    const adUrl = (body?.adUrl ?? '').trim();
     const stepOrder = Number(body?.stepOrder ?? 0);
 
     if (!videoId || !adId || !Number.isInteger(stepOrder) || stepOrder < 1) {
-      return jsonResponse({ verified: false, error: 'Invalid unlock request.' }, { status: 400, headers: cors });
+      return jsonResponse(
+        { recorded: false, verified: false, verifiedView: false, error: 'Invalid ad step request.' },
+        { status: 400, headers: cors }
+      );
     }
 
     const adRow = await env.DB.prepare(
       `SELECT id, group_id, required_ads, countdown_seconds, unlock_duration_minutes, enabled
-       FROM advertisements WHERE id = ? LIMIT 1`
+       FROM advertisements WHERE id = ? OR target_url = ? LIMIT 1`
     )
-      .bind(adId)
+      .bind(adId, adUrl)
       .first<{
         id: string;
         group_id: string;
@@ -1093,93 +1369,117 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
         enabled: number;
       }>();
 
-    if (!adRow || adRow.enabled !== 1) {
+    const inPlatformPool = PLATFORM_AD_URLS.includes(adUrl);
+    if (!adRow && !inPlatformPool) {
       return jsonResponse(
         {
+          recorded: false,
           verified: false,
-          error: 'Advertisement slot is not configured in D1 yet. Configure active ads in the Admin Dashboard.',
+          verifiedView: false,
+          error: 'Advertisement slot is not configured.',
+        },
+        { status: 400, headers: cors }
+      );
+    }
+
+    if (adRow && adRow.enabled !== 1) {
+      return jsonResponse(
+        {
+          recorded: false,
+          verified: false,
+          verifiedView: false,
+          error: 'Advertisement slot is disabled.',
         },
         { status: 400, headers: cors }
       );
     }
 
     const now = Date.now();
-    let unlockRow = user
-      ? await env.DB.prepare(
-          `SELECT * FROM video_unlocks WHERE user_id = ? AND video_id = ? ORDER BY created_at DESC LIMIT 1`
+    const requiredAds = adRow?.required_ads ?? ADS_PER_VIDEO;
+    const unlockDurationMinutes = adRow?.unlock_duration_minutes ?? 60;
+    const groupId = adRow?.group_id ?? 'grp-standard';
+    const effectiveAdId = adRow?.id ?? adId;
+
+    let completed: string[] = [];
+    let unlockedUntil: string | null = null;
+
+    if (user) {
+      // Only persist in video_unlocks if the video row exists (avoids FK failure for catalog demo videos)
+      const videoExists = await env.DB.prepare(`SELECT id FROM videos WHERE id = ? LIMIT 1`)
+        .bind(videoId)
+        .first<{ id: string }>();
+
+      if (videoExists) {
+        const unlockRow = await env.DB.prepare(
+          `SELECT id, completed_ad_ids_json, unlocked_until FROM video_unlocks
+           WHERE user_id = ? AND video_id = ? ORDER BY created_at DESC LIMIT 1`
         )
           .bind(user.id, videoId)
           .first<{
             id: string;
             completed_ad_ids_json: string;
-            last_step_at: string | null;
             unlocked_until: string | null;
-          }>()
-      : null;
+          }>();
 
-    if (unlockRow?.last_step_at) {
-      const elapsedSec = (now - new Date(unlockRow.last_step_at).getTime()) / 1000;
-      if (elapsedSec < adRow.countdown_seconds) {
-        return jsonResponse(
-          {
-            verified: false,
-            error: `Please wait at least ${adRow.countdown_seconds} seconds between advertisement verifications.`,
-          },
-          { status: 429, headers: cors }
-        );
-      }
-    }
+        try {
+          const parsed = JSON.parse(unlockRow?.completed_ad_ids_json || '[]');
+          if (Array.isArray(parsed)) {
+            completed = parsed.filter((x): x is string => typeof x === 'string');
+          }
+        } catch {
+          completed = [];
+        }
 
-    const completed: string[] = unlockRow
-      ? (JSON.parse(unlockRow.completed_ad_ids_json || '[]') as string[])
-      : [];
-    if (!completed.includes(adId)) {
-      completed.push(adId);
-    }
+        if (!completed.includes(effectiveAdId)) {
+          completed.push(effectiveAdId);
+        }
 
-    const unlockedUntil =
-      completed.length >= adRow.required_ads
-        ? new Date(now + adRow.unlock_duration_minutes * 60 * 1000).toISOString()
-        : null;
+        unlockedUntil =
+          completed.length >= requiredAds
+            ? new Date(now + unlockDurationMinutes * 60 * 1000).toISOString()
+            : unlockRow?.unlocked_until ?? null;
 
-    await env.DB.prepare(
-      `UPDATE advertisements SET verified_completions = verified_completions + 1 WHERE id = ?`
-    )
-      .bind(adId)
-      .run();
-
-    if (user) {
-      if (unlockRow) {
-        await env.DB.prepare(
-          `UPDATE video_unlocks
-           SET completed_ad_ids_json = ?, last_step_at = ?, unlocked_until = ?
-           WHERE id = ?`
-        )
-          .bind(JSON.stringify(completed), new Date(now).toISOString(), unlockedUntil, unlockRow.id)
-          .run();
-      } else {
-        await env.DB.prepare(
-          `INSERT INTO video_unlocks (id, user_id, video_id, group_id, completed_ad_ids_json, last_step_at, unlocked_until)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        )
-          .bind(
-            generateId('unl'),
-            user.id,
-            videoId,
-            adRow.group_id,
-            JSON.stringify(completed),
-            new Date(now).toISOString(),
-            unlockedUntil
+        if (unlockRow) {
+          await env.DB.prepare(
+            `UPDATE video_unlocks
+             SET completed_ad_ids_json = ?, last_step_at = ?, unlocked_until = ?
+             WHERE id = ?`
           )
-          .run();
+            .bind(JSON.stringify(completed), new Date(now).toISOString(), unlockedUntil, unlockRow.id)
+            .run();
+        } else {
+          await env.DB.prepare(
+            `INSERT INTO video_unlocks (id, user_id, video_id, group_id, completed_ad_ids_json, last_step_at, unlocked_until)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(
+              generateId('unl'),
+              user.id,
+              videoId,
+              groupId,
+              JSON.stringify(completed),
+              new Date(now).toISOString(),
+              unlockedUntil
+            )
+            .run();
+        }
       }
+    }
+
+    if (adRow) {
+      await env.DB.prepare(`UPDATE advertisements SET impressions = impressions + 1 WHERE id = ?`)
+        .bind(adRow.id)
+        .run();
     }
 
     return jsonResponse(
       {
+        recorded: true,
         verified: true,
+        verifiedView: false,
+        verificationMode: 'link_visit',
         serverTimestamp: new Date(now).toISOString(),
-        completedStepCount: completed.length,
+        completedStepCount: completed.length || stepOrder,
         unlockedUntil: unlockedUntil ?? undefined,
       },
       { headers: cors }
@@ -1187,14 +1487,14 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   }
 
   // ---------------------------------------------------------------------------
-  // ADMIN: Strictly server-verified role === 'admin' on every endpoint
+  // ADMIN: Strictly server-verified role === 'admin' AND email === ftake810@gmail.com
   // ---------------------------------------------------------------------------
   if (path.startsWith('/api/admin/')) {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
       return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
     }
-    if (user.role !== 'admin') {
+    if (user.role !== 'admin' || !isAuthorizedAdminEmail(user.email)) {
       return jsonResponse({ error: 'Administrator permission required.' }, { status: 403, headers: cors });
     }
 

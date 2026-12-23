@@ -86,9 +86,11 @@ export function VideoPlayer({
           <div className="min-w-0">
             {isUnlocked && unlockSession && remainingMins > 0 && (
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/70 px-2.5 py-1 text-xs font-medium text-emerald-400 backdrop-blur-md tabular-nums">
-                {unlockSession.previewMode
-                  ? `UI Preview · ${remainingMins}m left`
-                  : `Unlocked · ${remainingMins}m remaining`}
+                {unlockSession.linkVisitOnly
+                  ? `Unlocked · ${remainingMins}m remaining`
+                  : unlockSession.previewMode
+                    ? `UI Preview · ${remainingMins}m left`
+                    : `Unlocked · ${remainingMins}m remaining`}
               </span>
             )}
           </div>
@@ -122,8 +124,8 @@ export function VideoPlayer({
                   ? 'এই এক্সক্লুসিভ ভিডিওটি দেখতে ভেরিফায়েড পেমেন্টের মাধ্যমে অ্যাক্সেস কিনুন। সুরক্ষিত স্ট্রিম URL পাবলিকভাবে প্রকাশ করা হয় না।'
                   : 'Purchase verified access to unlock this creator release. Protected stream URLs are never exposed publicly.'
                 : lang === 'bn'
-                  ? 'সুরক্ষিত ভিডিওটি আনলক করতে ৫টি বিজ্ঞাপনের যাচাইকৃত ধাপ সম্পন্ন করুন। আনলক হওয়ার পর ১ ঘণ্টা দেখা যাবে।'
-                  : 'Complete five verified advertisement steps to unlock this video part for one hour with server-side session validation.'}
+                  ? 'ভিডিওটি প্লে করতে ৫টি স্পনসর লিংক-ভিজিট ধাপ (১/৫ থেকে ৫/৫) সম্পন্ন করুন। এটি লিংক-ভিজিট ধাপ হিসেবে সংরক্ষিত হয়, একবার শেষ হলে আবার দেখতে হবে না।'
+                  : 'Complete the 5-step sponsor link-visit sequence (1/5 to 5/5) to unlock playback. Steps are recorded as link-visit steps rather than verified third-party ad views.'}
             </p>
 
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">

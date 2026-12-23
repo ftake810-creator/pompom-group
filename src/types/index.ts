@@ -76,6 +76,8 @@ export interface VideoItem {
   downloadAllowed: boolean;
   ageRestricted: boolean;
   adGroupId?: string;
+  /** Five unique advertisement URLs permanently assigned to this video record. */
+  assignedAdUrls?: string[];
   status: ContentStatus;
   featuredHero?: boolean;
   trending?: boolean;
@@ -128,6 +130,7 @@ export interface AdUnlockSession {
   completedAdIds: string[];
   unlockedUntil?: string;
   serverVerified: boolean;
+  linkVisitOnly?: boolean;
   previewMode?: boolean;
 }
 

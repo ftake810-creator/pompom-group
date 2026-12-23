@@ -263,12 +263,25 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(status1.canClaimAdmin).toBe(true);
     expect(status1.hasAdminAccount).toBe(false);
 
-    // 2. Claim admin account
+    // 1.5 Reject non-authorized email on first-run admin setup (only ftake810@gmail.com allowed)
+    const unauthorizedSetup = await apiCall(env, '/api/auth/setup-admin', {
+      method: 'POST',
+      body: {
+        fullName: 'Unauthorized User',
+        email: 'owner@pompomgroup.example',
+        mobile: '+8801700000008',
+        password: 'StrongAdminPassword!1',
+        confirmPassword: 'StrongAdminPassword!1',
+      },
+    });
+    expect(unauthorizedSetup.status).toBe(403);
+
+    // 2. Claim admin account strictly with authorized Gmail ftake810@gmail.com
     const setupRes = await apiCall(env, '/api/auth/setup-admin', {
       method: 'POST',
       body: {
         fullName: 'Site Owner',
-        email: 'owner@pompomgroup.example',
+        email: 'ftake810@gmail.com',
         mobile: '+8801700000009',
         password: 'StrongAdminPassword!1',
         confirmPassword: 'StrongAdminPassword!1',
@@ -285,12 +298,12 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
 
     const setupData = (await setupRes.json()) as { user: { role: string; email: string } };
     expect(setupData.user.role).toBe('admin');
-    expect(setupData.user.email).toBe('owner@pompomgroup.example');
+    expect(setupData.user.email).toBe('ftake810@gmail.com');
 
     // Password is stored as PBKDF2-SHA256 hash, never plaintext
     const storedAdmin = raw
       .query(`SELECT password_hash FROM users WHERE email = ?`)
-      .get('owner@pompomgroup.example') as { password_hash: string };
+      .get('ftake810@gmail.com') as { password_hash: string };
     expect(storedAdmin.password_hash.startsWith('pbkdf2_sha256$100000$')).toBe(true);
     expect(storedAdmin.password_hash).not.toContain('StrongAdminPassword!1');
 
@@ -507,16 +520,27 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(afterLogout.status).toBe(401);
   });
 
-  it('supports ADMIN_EMAIL / ADMIN_PASSWORD Worker secrets and reserves admin email from public registration', async () => {
+  it('supports ADMIN_PASSWORD secret strictly for ftake810@gmail.com, rejects ADMIN_EMAIL override, and reserves admin email from public registration', async () => {
     const { db } = createSqliteD1Adapter(schemaSql);
-    const env: WorkerEnv = {
+
+    // Setting ADMIN_EMAIL to any other address cannot grant admin privileges
+    const badEnv: WorkerEnv = {
       DB: db,
       ADMIN_EMAIL: 'chief@pompomgroup.example',
       ADMIN_PASSWORD: 'SecretAdminPassword#99',
-      ADMIN_NAME: 'POM POM Chief Admin',
+    };
+    const badEnvStatus = await apiCall(badEnv, '/api/auth/admin-setup-status');
+    const badEnvJson = (await badEnvStatus.json()) as { envAdminConfigured: boolean };
+    expect(badEnvJson.envAdminConfigured).toBe(false);
+
+    const env: WorkerEnv = {
+      DB: db,
+      ADMIN_EMAIL: 'ftake810@gmail.com',
+      ADMIN_PASSWORD: 'SecretAdminPassword#99',
+      ADMIN_NAME: 'POM POM Admin',
     };
 
-    // Public claim is disabled when secrets are configured
+    // Public claim is disabled when secrets are configured for ftake810@gmail.com
     const statusRes = await apiCall(env, '/api/auth/admin-setup-status');
     const status = (await statusRes.json()) as {
       envAdminConfigured: boolean;
@@ -525,12 +549,12 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(status.envAdminConfigured).toBe(true);
     expect(status.canClaimAdmin).toBe(false);
 
-    // Registering a normal user with the admin email is blocked (409)
+    // Registering a normal user with ftake810@gmail.com is blocked (409)
     const hijackRes = await apiCall(env, '/api/auth/register', {
       method: 'POST',
       body: {
         fullName: 'Hijack Attempt',
-        email: 'chief@pompomgroup.example',
+        email: 'ftake810@gmail.com',
         mobile: '0000000000',
         password: 'OtherPassword123',
         confirmPassword: 'OtherPassword123',
@@ -556,7 +580,7 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
       method: 'POST',
       body: {
         method: 'email',
-        identifier: 'chief@pompomgroup.example',
+        identifier: 'ftake810@gmail.com',
         password: 'WrongPassword',
       },
     });
@@ -567,18 +591,142 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
       method: 'POST',
       body: {
         method: 'email',
-        identifier: 'chief@pompomgroup.example',
+        identifier: 'ftake810@gmail.com',
         password: 'SecretAdminPassword#99',
       },
     });
     expect(adminLogin.status).toBe(200);
     const adminCookie = extractSessionCookie(adminLogin);
-    const adminData = (await adminLogin.json()) as { user: { role: string } };
+    const adminData = (await adminLogin.json()) as { user: { role: string; email: string } };
     expect(adminData.user.role).toBe('admin');
+    expect(adminData.user.email).toBe('ftake810@gmail.com');
 
     const usersRes = await apiCall(env, '/api/admin/users', { cookie: adminCookie });
     expect(usersRes.status).toBe(200);
     const usersPayload = (await usersRes.json()) as { users: Array<{ email: string }> };
     expect(usersPayload.users.length).toBe(2);
+  });
+
+  it('seeds all 11 platform ad URLs, assigns 5 random unique ads per uploaded video, and tracks 1-5 link-visit steps transparently', async () => {
+    const expectedAdUrls = [
+      'https://arwf.org/4/268e1645e2ede4000fc61453e86fca74',
+      'https://auctionr.org/4/931f2541af80c6c6e5d06dd24fcadfb4',
+      'https://auctionr.org/4/9d52a84cdfb6ee6230ce78f4c984391c',
+      'https://asiafilm.org/4/2c1e1bb91c12e81780e7491f051473df',
+      'https://auctionr.org/4/1a25dcded776850c679bf930fef410ce',
+      'https://asiafilm.org/4/c133f85ee844bb9b38d4ba07495b9f30',
+      'https://asiafilm.org/4/3bd80e4a46fc298c2401cc0798e0e870',
+      'https://asiafilm.org/4/4afe6519d68bdd1362edcd80ecfa3057',
+      'https://asiafilm.org/4/0c01dd0141ed410962c5b4a9eb0a86c8',
+      'https://auctionr.org/4/93b175fb00b5407f2dfa6456ae852e7c',
+      'https://asiafilm.org/4/2f2c61836d6e9328ab3485b65d8b3fae',
+    ];
+
+    // Use an existing schema DB without assigned_ad_urls_json to verify safe ALTER TABLE upgrade
+    const { db, raw } = createSqliteD1Adapter(schemaSql);
+    const env: WorkerEnv = { DB: db };
+
+    // Register normal creator user (triggers ensureRequiredSchema + ad seeding)
+    const regRes = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Creator User',
+        email: 'creator@example.com',
+        mobile: '+8801715556666',
+        password: 'CreatorPassword1',
+        confirmPassword: 'CreatorPassword1',
+      },
+    });
+    expect(regRes.status).toBe(201);
+    const cookie = extractSessionCookie(regRes);
+
+    // All 11 exact ad URLs are seeded into advertisements
+    const seededRows = raw
+      .query(`SELECT id, target_url FROM advertisements WHERE id LIKE 'ad-pool-%' ORDER BY sort_order ASC`)
+      .all() as Array<{ id: string; target_url: string }>;
+    expect(seededRows.length).toBe(11);
+    expect(seededRows.map((r) => r.target_url)).toEqual(expectedAdUrls);
+
+    // Upload a video attempting to spoof assignedAdUrls — backend must ignore client URLs and assign 5 unique pool URLs
+    const uploadRes = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      cookie,
+      body: {
+        titleEn: 'Auto Ad Video',
+        titleBn: 'অটো অ্যাড ভিডিও',
+        categorySlug: 'entertainment',
+        accessType: 'ad_gated',
+        consentDeclared: true,
+        assignedAdUrls: ['https://evil.example/fake-ad'],
+      },
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as {
+      video: { id: string; assignedAdUrls: string[] };
+    };
+    const assigned = uploaded.video.assignedAdUrls;
+    expect(assigned.length).toBe(5);
+    expect(new Set(assigned).size).toBe(5);
+    expect(assigned.every((u) => expectedAdUrls.includes(u))).toBe(true);
+    expect(assigned).not.toContain('https://evil.example/fake-ad');
+
+    // Subsequent GET /api/videos/:id/ads returns the exact same 5 saved URLs consistently
+    const adsRes1 = await apiCall(env, `/api/videos/${uploaded.video.id}/ads`);
+    const adsRes2 = await apiCall(env, `/api/videos/${uploaded.video.id}/ads`);
+    expect(adsRes1.status).toBe(200);
+    const ads1 = (await adsRes1.json()) as { assignedAdUrls: string[] };
+    const ads2 = (await adsRes2.json()) as { assignedAdUrls: string[] };
+    expect(ads1.assignedAdUrls).toEqual(assigned);
+    expect(ads2.assignedAdUrls).toEqual(assigned);
+
+    // Complete sequential 5-step link-visit sequence and verify honest metadata + session persistence
+    let lastUnlockedUntil: string | undefined;
+    for (let i = 0; i < 5; i++) {
+      const adUrl = assigned[i];
+      const adIdx = expectedAdUrls.indexOf(adUrl) + 1;
+      const adId = `ad-pool-${String(adIdx).padStart(2, '0')}`;
+      const stepRes = await apiCall(env, '/api/ad-unlock/step/verify', {
+        method: 'POST',
+        cookie,
+        body: {
+          videoId: uploaded.video.id,
+          adId,
+          adUrl,
+          stepOrder: i + 1,
+        },
+      });
+      expect(stepRes.status).toBe(200);
+      const stepBody = (await stepRes.json()) as {
+        recorded: boolean;
+        verifiedView: boolean;
+        verificationMode: string;
+        completedStepCount: number;
+        unlockedUntil?: string;
+      };
+      expect(stepBody.recorded).toBe(true);
+      expect(stepBody.verifiedView).toBe(false);
+      expect(stepBody.verificationMode).toBe('link_visit');
+      expect(stepBody.completedStepCount).toBe(i + 1);
+      if (i < 4) {
+        expect(stepBody.unlockedUntil).toBeUndefined();
+      } else {
+        expect(typeof stepBody.unlockedUntil).toBe('string');
+        lastUnlockedUntil = stepBody.unlockedUntil;
+      }
+    }
+
+    // Session status restores completed unlock so user doesn't have to repeat steps
+    const sessionStatus = await apiCall(env, `/api/ad-unlock/session/${uploaded.video.id}`, {
+      cookie,
+    });
+    expect(sessionStatus.status).toBe(200);
+    const sessionBody = (await sessionStatus.json()) as {
+      completedAdIds: string[];
+      unlockedUntil: string | null;
+      verificationMode: string;
+    };
+    expect(sessionBody.completedAdIds.length).toBe(5);
+    expect(sessionBody.unlockedUntil).toBe(lastUnlockedUntil ?? null);
+    expect(sessionBody.verificationMode).toBe('link_visit');
   });
 });

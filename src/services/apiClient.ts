@@ -92,6 +92,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
 export interface AdVerificationResult {
   verified: boolean;
+  recorded?: boolean;
+  verifiedView?: boolean;
+  verificationMode?: string;
   error?: string;
   serverTimestamp?: string;
   unlockedUntil?: string;
@@ -99,12 +102,13 @@ export interface AdVerificationResult {
 }
 
 /**
- * Calls the backend Worker endpoint to verify an advertisement step against D1.
- * Never returns verified=true purely from a client-side timer.
+ * Records an advertisement link-visit step with the backend Worker + D1.
+ * Transparently distinguishes link-visit recording from verified provider ad views.
  */
 export async function verifyAdStepOnServer(params: {
   videoId: string;
   adId: string;
+  adUrl?: string;
   stepOrder: number;
 }): Promise<AdVerificationResult> {
   try {
@@ -115,7 +119,9 @@ export async function verifyAdStepOnServer(params: {
   } catch (err) {
     return {
       verified: false,
-      error: err instanceof Error ? err.message : 'Unable to verify advertisement completion.',
+      recorded: false,
+      verifiedView: false,
+      error: err instanceof Error ? err.message : 'Unable to record advertisement step.',
     };
   }
 }

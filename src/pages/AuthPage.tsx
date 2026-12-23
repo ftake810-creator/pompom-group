@@ -133,8 +133,8 @@ export function AuthPage() {
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[#BBBBBB]">
                 {lang === 'bn'
-                  ? 'এখনও কোনো অ্যাডমিন অ্যাকাউন্ট সেট করা হয়নি। এই ফর্মটি শুধুমাত্র একবার ব্যবহারযোগ্য এবং প্রথম অ্যাডমিন তৈরির পর স্থায়ীভাবে বন্ধ হয়ে যাবে।'
-                  : 'No administrator account is configured yet. This one-time setup locks permanently after the first admin is created, or when ADMIN_EMAIL / ADMIN_PASSWORD Worker secrets are set.'}
+                  ? 'শুধুমাত্র অনুমোদিত অ্যাডমিন Gmail (ftake810@gmail.com) এই ফর্মটি একবার ব্যবহার করতে পারবেন। প্রথম অ্যাডমিন তৈরির পর এটি স্থায়ীভাবে বন্ধ হয়ে যাবে।'
+                  : 'Only the authorized administrator Gmail (ftake810@gmail.com) can complete this one-time setup. It locks permanently once created.'}
               </p>
             </div>
           </div>
@@ -154,7 +154,7 @@ export function AuthPage() {
                 required
                 value={adminEmail}
                 onChange={(e) => setAdminEmail(e.target.value)}
-                placeholder="admin@yourdomain.com"
+                placeholder="ftake810@gmail.com"
                 className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
               />
               <input

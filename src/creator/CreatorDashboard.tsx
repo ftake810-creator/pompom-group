@@ -369,6 +369,12 @@ export function CreatorDashboard() {
             )}
           </div>
 
+          <div className="rounded-xl border border-white/[0.08] bg-[#0D0D14] px-3.5 py-2.5 text-xs leading-relaxed text-[#BBBBBB]">
+            {lang === 'bn'
+              ? 'অটোমেটিক বিজ্ঞাপন সিস্টেম: প্রতিটি আপলোড করা ভিডিওতে প্ল্যাটফর্মের ১১টি বিজ্ঞাপন লিংক থেকে স্বয়ংক্রিয়ভাবে ৫টি ইউনিক বিজ্ঞাপন লিংক যুক্ত হবে।'
+              : 'Automatic ads: 5 unique advertisement links are randomly assigned from the 11 configured platform URLs when you submit this video — no manual URL input required.'}
+          </div>
+
           <div className="space-y-2.5 pt-1 text-xs text-[#CCCCCC]">
             <label className="flex items-center gap-2.5">
               <input

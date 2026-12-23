@@ -41,7 +41,9 @@ export const API_CONFIG = {
     // Public catalog & user interactions
     videos: {
       list: '/api/videos',
+      create: '/api/videos',
       detail: (id: string) => `/api/videos/${encodeURIComponent(id)}`,
+      ads: (id: string) => `/api/videos/${encodeURIComponent(id)}/ads`,
       streamToken: (id: string) => `/api/videos/${encodeURIComponent(id)}/stream-token`,
       like: (id: string) => `/api/videos/${encodeURIComponent(id)}/like`,
       save: (id: string) => `/api/videos/${encodeURIComponent(id)}/save`,
@@ -49,9 +51,10 @@ export const API_CONFIG = {
       comments: (id: string) => `/api/videos/${encodeURIComponent(id)}/comments`,
     },
 
-    // Five-ad unlock server verification (enforced against D1 cooldowns)
+    // Five-ad link-visit unlock flow (recorded transparently on D1)
     adUnlock: {
       verifyStep: '/api/ad-unlock/step/verify',
+      sessionStatus: (videoId: string) => `/api/ad-unlock/session/${encodeURIComponent(videoId)}`,
     },
 
     // Payments & premium content entitlement

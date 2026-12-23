@@ -14,6 +14,13 @@ import {
   DEMO_CATALOG_USERS,
   DEMO_VIDEOS,
 } from '../services/demoData';
+import { API_CONFIG } from '../services/apiConfig';
+import { apiRequest } from '../services/apiClient';
+import {
+  ADS_PER_VIDEO,
+  selectConsistentAdUrlsForVideo,
+  selectRandomUniqueAdUrls,
+} from '../utils/adPool';
 import type {
   AccountStatus,
   AdGroup,
@@ -80,6 +87,7 @@ interface PlatformContextValue {
   markAllNotificationsRead: () => void;
   submitReport: (report: Omit<ContentReport, 'id' | 'status' | 'createdAt'>) => void;
   setUnlockSession: (session: AdUnlockSession) => void;
+  setVideoAssignedAds: (videoId: string, adUrls: string[]) => void;
 
   // Creator actions
   createChannel: (channel: Omit<CreatorChannel, 'id' | 'subscribers' | 'totalViews' | 'videosCount' | 'status' | 'verified' | 'createdAt'>) => void;
@@ -106,9 +114,65 @@ interface PlatformContextValue {
 const PlatformContext = createContext<PlatformContextValue | undefined>(undefined);
 
 const AGE_KEY = 'ppg_age_confirmed_v1';
+const UNLOCK_KEY = 'ppg_unlocked_videos_v1';
+const VIDEO_ADS_KEY = 'ppg_video_ads_v1';
+const UPLOADED_VIDEOS_KEY = 'ppg_uploaded_videos_v1';
+
+function readJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStorage(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage failures (private browsing/quota)
+  }
+}
+
+function normalizeVideoAdsMap(map: Record<string, string[]>): Record<string, string[]> {
+  const safe: Record<string, string[]> = {};
+  for (const [id, urls] of Object.entries(map ?? {})) {
+    if (Array.isArray(urls)) {
+      const cleaned = Array.from(new Set(urls.filter((u): u is string => typeof u === 'string' && u.startsWith('https://'))));
+      if (cleaned.length > 0) {
+        safe[id] = cleaned.slice(0, ADS_PER_VIDEO);
+      }
+    }
+  }
+  return safe;
+}
+
+function ensureVideosHaveAds(list: VideoItem[], savedMap: Record<string, string[]>): VideoItem[] {
+  return list.map((video) => {
+    const saved = savedMap[video.id];
+    const existing = Array.isArray(video.assignedAdUrls) && video.assignedAdUrls.length === ADS_PER_VIDEO
+      ? video.assignedAdUrls
+      : saved && saved.length === ADS_PER_VIDEO
+        ? saved
+        : selectConsistentAdUrlsForVideo(video.id, ADS_PER_VIDEO);
+    return {
+      ...video,
+      assignedAdUrls: existing,
+    };
+  });
+}
 
 export function PlatformProvider({ children }: { children: React.ReactNode }) {
-  const [videos, setVideos] = useState<VideoItem[]>(DEMO_VIDEOS);
+  const [videos, setVideos] = useState<VideoItem[]>(() => {
+    const savedMap = normalizeVideoAdsMap(readJsonStorage<Record<string, string[]>>(VIDEO_ADS_KEY, {}));
+    const savedUploads = readJsonStorage<VideoItem[]>(UPLOADED_VIDEOS_KEY, []);
+    const mergedUploads = Array.isArray(savedUploads) ? savedUploads : [];
+    const seen = new Set(mergedUploads.map((v) => v.id));
+    const combined = [...mergedUploads, ...DEMO_VIDEOS.filter((v) => !seen.has(v.id))];
+    return ensureVideosHaveAds(combined, savedMap);
+  });
   const [categories, setCategories] = useState<CategoryItem[]>(DEMO_CATEGORIES);
   const [channels, setChannels] = useState<CreatorChannel[]>(DEMO_CREATORS);
   const [users, setUsers] = useState<UserProfile[]>(DEMO_CATALOG_USERS);
@@ -126,7 +190,17 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [savedVideoIds, setSavedVideoIds] = useState<string[]>(['vid-1', 'vid-5']);
   const [watchHistoryIds, setWatchHistoryIds] = useState<string[]>(['vid-3', 'vid-4', 'vid-2']);
   const [subscribedChannelIds, setSubscribedChannelIds] = useState<string[]>(['ch-1']);
-  const [unlockedSessions, setUnlockedSessions] = useState<Record<string, AdUnlockSession>>({});
+  const [unlockedSessions, setUnlockedSessions] = useState<Record<string, AdUnlockSession>>(() => {
+    const raw = readJsonStorage<Record<string, AdUnlockSession>>(UNLOCK_KEY, {});
+    const now = Date.now();
+    const active: Record<string, AdUnlockSession> = {};
+    for (const [vidId, session] of Object.entries(raw ?? {})) {
+      if (session?.unlockedUntil && new Date(session.unlockedUntil).getTime() > now) {
+        active[vidId] = session;
+      }
+    }
+    return active;
+  });
 
   const [ageVerified, setAgeVerifiedState] = useState<boolean>(() => {
     try {
@@ -255,7 +329,26 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const setUnlockSession = (session: AdUnlockSession) => {
-    setUnlockedSessions((prev) => ({ ...prev, [session.videoId]: session }));
+    setUnlockedSessions((prev) => {
+      const next = { ...prev, [session.videoId]: session };
+      writeJsonStorage(UNLOCK_KEY, next);
+      return next;
+    });
+  };
+
+  const setVideoAssignedAds = (videoId: string, adUrls: string[]) => {
+    const uniqueUrls = Array.from(
+      new Set(adUrls.filter((u): u is string => typeof u === 'string' && u.startsWith('https://')))
+    ).slice(0, ADS_PER_VIDEO);
+    if (uniqueUrls.length === 0) return;
+
+    const currentMap = normalizeVideoAdsMap(readJsonStorage<Record<string, string[]>>(VIDEO_ADS_KEY, {}));
+    currentMap[videoId] = uniqueUrls;
+    writeJsonStorage(VIDEO_ADS_KEY, currentMap);
+
+    setVideos((prev) =>
+      prev.map((v) => (v.id === videoId ? { ...v, assignedAdUrls: uniqueUrls } : v))
+    );
   };
 
   const createChannel: PlatformContextValue['createChannel'] = (input) => {
@@ -278,20 +371,62 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const uploadVideo: PlatformContextValue['uploadVideo'] = (input) => {
+    const videoId = `vid-${Date.now()}`;
+    const assignedAdUrls = selectRandomUniqueAdUrls(ADS_PER_VIDEO);
     const newVideo: VideoItem = {
       ...input,
-      id: `vid-${Date.now()}`,
+      id: videoId,
+      assignedAdUrls,
       views: 0,
       likes: 0,
       commentsCount: 0,
       status: 'pending',
       uploadDate: new Date().toISOString().slice(0, 10),
     };
+
+    const currentMap = normalizeVideoAdsMap(readJsonStorage<Record<string, string[]>>(VIDEO_ADS_KEY, {}));
+    currentMap[videoId] = assignedAdUrls;
+    writeJsonStorage(VIDEO_ADS_KEY, currentMap);
+
+    const savedUploads = readJsonStorage<VideoItem[]>(UPLOADED_VIDEOS_KEY, []);
+    writeJsonStorage(UPLOADED_VIDEOS_KEY, [newVideo, ...(Array.isArray(savedUploads) ? savedUploads : [])]);
+
     setVideos((prev) => [newVideo, ...prev]);
+
+    // Sync to independent Cloudflare D1 backend when user session is active.
+    void apiRequest<{ video?: { id: string; assignedAdUrls?: string[] } }>(
+      API_CONFIG.endpoints.videos.create,
+      {
+        method: 'POST',
+        body: {
+          titleEn: newVideo.titleEn,
+          titleBn: newVideo.titleBn,
+          descriptionEn: newVideo.descriptionEn,
+          descriptionBn: newVideo.descriptionBn,
+          categorySlug: newVideo.categorySlug,
+          channelId: newVideo.channelId,
+          accessType: newVideo.accessType,
+          priceBdt: newVideo.priceBdt,
+          durationSec: newVideo.durationSec,
+          downloadAllowed: newVideo.downloadAllowed,
+          ageRestricted: newVideo.ageRestricted,
+          consentDeclared: newVideo.consentDeclared,
+        },
+      }
+    )
+      .then((res) => {
+        if (res?.video?.assignedAdUrls && res.video.assignedAdUrls.length === ADS_PER_VIDEO) {
+          setVideoAssignedAds(videoId, res.video.assignedAdUrls);
+        }
+      })
+      .catch(() => {
+        // Keep locally persisted video & 5 unique random ads when offline/preview
+      });
+
     pushToast({
       variant: 'success',
       title: 'Video submitted for review',
-      description: 'Added to the Video Approval queue (preview state).',
+      description: '5 unique advertisement links were automatically assigned.',
     });
   };
 
@@ -427,6 +562,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         markAllNotificationsRead,
         submitReport,
         setUnlockSession,
+        setVideoAssignedAds,
         createChannel,
         uploadVideo,
         updateUserStatus,

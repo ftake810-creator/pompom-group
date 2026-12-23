@@ -1,153 +1,179 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
-  Clock,
   ExternalLink,
-  Lock,
+  Info,
   Play,
-  ShieldCheck,
   X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { usePlatform } from '../context/PlatformContext';
 import { verifyAdStepOnServer } from '../services/apiClient';
+import {
+  ADS_PER_VIDEO,
+  buildAdSlotsFromUrls,
+  selectConsistentAdUrlsForVideo,
+} from '../utils/adPool';
 import { sanitizeExternalUrl } from '../utils/format';
 import type { VideoItem } from '../types';
 
 interface AdUnlockModalProps {
   open: boolean;
   video: VideoItem;
+  assignedAdUrls?: string[];
   onClose: () => void;
   onUnlocked: () => void;
 }
 
-type StepPhase = 'locked' | 'ready' | 'countdown' | 'awaiting_verify' | 'verifying' | 'completed';
+const UNLOCK_MINUTES = 60;
 
 /**
- * Five-Advertisement Video Unlock Modal.
+ * Sequential 5-Step Sponsor Link-Visit Unlock Modal.
  *
- * Security & Integrity Rules:
- * - Never trusts a browser countdown timer alone to prove an ad view.
- * - Calls verifyAdStepOnServer() to validate each step with the Cloudflare Worker.
- * - If backend verification is unavailable, shows an explicit error instead of
- *   falsely marking the advertisement completed.
+ * Rules:
+ * - Uses the video's 5 uniquely assigned advertisement URLs from the 11-URL platform pool.
+ * - Shows ONE active step at a time with a clear counter (1/5 -> 5/5) and Continue button.
+ * - Never opens 5 popups automatically; opens only on explicit user interaction.
+ * - Handles popup blockers & mobile browsers with an inline direct anchor fallback link.
+ * - Transparently labels each step as a link-visit step rather than claiming a verified ad view.
  */
-export function AdUnlockModal({ open, video, onClose, onUnlocked }: AdUnlockModalProps) {
+export function AdUnlockModal({
+  open,
+  video,
+  assignedAdUrls,
+  onClose,
+  onUnlocked,
+}: AdUnlockModalProps) {
   const { lang, t } = useLanguage();
-  const { ads, adGroups, setUnlockSession, pushToast } = usePlatform();
+  const { isAuthenticated } = useAuth();
+  const { setUnlockSession, pushToast } = usePlatform();
 
-  const group = useMemo(() => {
-    return adGroups.find((g) => g.id === video.adGroupId) ?? adGroups[0];
-  }, [adGroups, video.adGroupId]);
+  const resolvedUrls = useMemo(() => {
+    if (assignedAdUrls && assignedAdUrls.length === ADS_PER_VIDEO) {
+      return assignedAdUrls;
+    }
+    if (video.assignedAdUrls && video.assignedAdUrls.length === ADS_PER_VIDEO) {
+      return video.assignedAdUrls;
+    }
+    return selectConsistentAdUrlsForVideo(video.id, ADS_PER_VIDEO);
+  }, [assignedAdUrls, video.assignedAdUrls, video.id]);
 
-  const activeSlots = useMemo(() => {
-    const enabled = ads
-      .filter((a) => a.groupId === group?.id && a.enabled)
-      .sort((a, b) => a.order - b.order);
-    return enabled.slice(0, group?.requiredAds ?? 5);
-  }, [ads, group]);
-
-  const requiredCount = Math.max(1, group?.requiredAds ?? activeSlots.length ?? 5);
-  const countdownDuration = group?.countdownSeconds ?? 5;
-  const unlockMinutes = group?.unlockDurationMinutes ?? 60;
+  const activeSlots = useMemo(() => buildAdSlotsFromUrls(resolvedUrls), [resolvedUrls]);
+  const requiredCount = Math.max(1, activeSlots.length);
 
   const [completedIds, setCompletedIds] = useState<string[]>([]);
-  const [activeAdId, setActiveAdId] = useState<string | null>(null);
-  const [secondsLeft, setSecondsLeft] = useState(0);
-  const [verifyingId, setVerifyingId] = useState<string | null>(null);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [openedIds, setOpenedIds] = useState<string[]>([]);
+  const [popupBlockedId, setPopupBlockedId] = useState<string | null>(null);
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [stepNotice, setStepNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setCompletedIds([]);
-    setActiveAdId(null);
-    setSecondsLeft(0);
-    setVerifyingId(null);
-    setVerifyError(null);
+    setOpenedIds([]);
+    setPopupBlockedId(null);
+    setSubmittingId(null);
+    setStepNotice(null);
   }, [open, video.id]);
-
-  useEffect(() => {
-    if (secondsLeft <= 0) return;
-    const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [secondsLeft]);
 
   if (!open) return null;
 
+  const currentIndex = Math.min(completedIds.length, requiredCount - 1);
+  const currentSlot = activeSlots[currentIndex];
   const allCompleted = completedIds.length >= requiredCount;
+  const hasOpenedCurrent = currentSlot ? openedIds.includes(currentSlot.id) : false;
+  const safeCurrentUrl = currentSlot ? sanitizeExternalUrl(currentSlot.targetUrl) : null;
+  const displayStepNumber = Math.min(completedIds.length + 1, requiredCount);
 
-  const getStepPhase = (adId: string, index: number): StepPhase => {
-    if (completedIds.includes(adId)) return 'completed';
-    if (verifyingId === adId) return 'verifying';
-    if (activeAdId === adId && secondsLeft > 0) return 'countdown';
-    if (activeAdId === adId && secondsLeft === 0) return 'awaiting_verify';
-    if (index === completedIds.length) return 'ready';
-    return 'locked';
+  const markOpened = (adId: string) => {
+    setOpenedIds((prev) => (prev.includes(adId) ? prev : [...prev, adId]));
   };
 
-  const handleOpenAd = (adId: string, rawUrl: string) => {
-    setVerifyError(null);
-    const safeUrl = sanitizeExternalUrl(rawUrl);
-    if (!safeUrl) {
-      setVerifyError('Invalid advertisement URL configured. Only https:// or http:// links are permitted.');
-      return;
-    }
-
-    // Open configured URL in a separate tab safely
-    const anchor = document.createElement('a');
-    anchor.href = safeUrl;
-    anchor.target = '_blank';
-    anchor.rel = 'noopener noreferrer';
-    anchor.click();
-
-    setActiveAdId(adId);
-    setSecondsLeft(countdownDuration);
-  };
-
-  const handleVerifyStep = async (adId: string, stepOrder: number) => {
-    setVerifyError(null);
-    setVerifyingId(adId);
-
-    const res = await verifyAdStepOnServer({
-      videoId: video.id,
-      adId,
-      stepOrder,
-    });
-
-    setVerifyingId(null);
-
-    if (!res.verified) {
-      setVerifyError(
-        res.error ??
-          'Server verification failed. Ads cannot be marked completed from the browser alone.'
+  const handleOpenCurrentAd = () => {
+    if (!currentSlot || !safeCurrentUrl) {
+      setStepNotice(
+        lang === 'bn'
+          ? 'অবৈধ বিজ্ঞাপন লিংক পাওয়া গেছে।'
+          : 'Invalid advertisement URL configured. Only https:// or http:// links are permitted.'
       );
       return;
     }
+    setStepNotice(null);
+    markOpened(currentSlot.id);
 
-    setCompletedIds((prev) => (prev.includes(adId) ? prev : [...prev, adId]));
-    setActiveAdId(null);
+    // Explicit user gesture — try opening single tab safely without auto-opening multiple tabs.
+    const openedWin = window.open(safeCurrentUrl, '_blank', 'noopener,noreferrer');
+    if (!openedWin) {
+      setPopupBlockedId(currentSlot.id);
+    } else {
+      setPopupBlockedId(null);
+    }
   };
 
-  const handleWatchUnlocked = () => {
-    if (!allCompleted) return;
-    const until = new Date(Date.now() + unlockMinutes * 60 * 1000).toISOString();
+  const completeAndUnlock = (nextCompletedIds: string[], serverUnlockedUntil?: string, serverRecorded?: boolean) => {
+    const unlockedUntil =
+      serverUnlockedUntil ?? new Date(Date.now() + UNLOCK_MINUTES * 60 * 1000).toISOString();
     setUnlockSession({
       videoId: video.id,
-      groupId: group?.id ?? 'grp-standard',
-      completedAdIds: completedIds,
-      unlockedUntil: until,
-      serverVerified: true,
+      groupId: video.adGroupId ?? 'grp-standard',
+      completedAdIds: nextCompletedIds,
+      unlockedUntil,
+      serverVerified: Boolean(serverRecorded),
+      linkVisitOnly: true,
       previewMode: false,
     });
     pushToast({
       variant: 'success',
-      title: `Video unlocked for ${unlockMinutes} minutes`,
+      title:
+        lang === 'bn'
+          ? `ভিডিও আনলক হয়েছে (${UNLOCK_MINUTES} মিনিট)`
+          : `Video unlocked for ${UNLOCK_MINUTES} minutes`,
     });
     onUnlocked();
     onClose();
+  };
+
+  const handleContinueStep = async () => {
+    if (!currentSlot || !hasOpenedCurrent) return;
+    setStepNotice(null);
+    setSubmittingId(currentSlot.id);
+
+    let serverRecorded = false;
+    let serverUnlockedUntil: string | undefined;
+
+    if (isAuthenticated) {
+      const res = await verifyAdStepOnServer({
+        videoId: video.id,
+        adId: currentSlot.id,
+        adUrl: currentSlot.targetUrl,
+        stepOrder: currentIndex + 1,
+      });
+      if (res.recorded || res.verified) {
+        serverRecorded = true;
+        serverUnlockedUntil = res.unlockedUntil;
+      } else if (res.error) {
+        setStepNotice(
+          lang === 'bn'
+            ? 'সার্ভারের সাথে সংযোগ করা যায়নি — এই লিংক-ভিজিট ধাপটি লোকাল ব্রাউজারে সংরক্ষিত হয়েছে।'
+            : 'Backend step sync unavailable — this link-visit step was saved locally for this browser.'
+        );
+      }
+    }
+
+    const nextCompleted = completedIds.includes(currentSlot.id)
+      ? completedIds
+      : [...completedIds, currentSlot.id];
+
+    setSubmittingId(null);
+    setCompletedIds(nextCompleted);
+    setPopupBlockedId(null);
+
+    if (nextCompleted.length >= requiredCount) {
+      completeAndUnlock(nextCompleted, serverUnlockedUntil, serverRecorded);
+    }
   };
 
   return (
@@ -157,14 +183,14 @@ export function AdUnlockModal({ open, video, onClose, onUnlocked }: AdUnlockModa
       aria-modal="true"
       aria-labelledby="ad-unlock-title"
     >
-      <div className="animate-modal flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#12121A] shadow-2xl">
+      <div className="animate-modal flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#12121A] shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-white/10 bg-gradient-to-r from-[#220812] to-[#15151D] px-5 py-4 sm:px-6">
-          <div>
+          <div className="min-w-0">
             <h2 id="ad-unlock-title" className="text-xl font-bold text-white">
               {t('ad.title')}
             </h2>
-            <p className="mt-0.5 text-xs text-[#CCCCCC] line-clamp-1">
+            <p className="mt-0.5 truncate text-xs text-[#CCCCCC]">
               {lang === 'bn' ? video.titleBn : video.titleEn}
             </p>
           </div>
@@ -178,189 +204,184 @@ export function AdUnlockModal({ open, video, onClose, onUnlocked }: AdUnlockModa
           </button>
         </div>
 
-        {/* Scrollable body */}
+        {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
-          {/* Progress header & numbered step indicator */}
+          {/* Progress indicator */}
           <div className="rounded-2xl border border-white/[0.08] bg-[#15151D] p-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-sm font-semibold text-white tabular-nums">
-                  {completedIds.length}/{requiredCount} {t('ad.completedLabel')}
+                  {allCompleted
+                    ? `${requiredCount}/${requiredCount} ${t('ad.completedLabel')}`
+                    : lang === 'bn'
+                      ? `ধাপ ${displayStepNumber}/${requiredCount} · সম্পন্ন: ${completedIds.length}/${requiredCount}`
+                      : `Step ${displayStepNumber}/${requiredCount} · Completed: ${completedIds.length}/${requiredCount}`}
                 </p>
                 <p className="mt-0.5 text-xs text-[#999999]">
                   {lang === 'bn'
-                    ? `আনলক করার পর ${unlockMinutes} মিনিট অ্যাক্সেস থাকবে (সার্ভার ভেরিফিকেশন সাপেক্ষে)।`
-                    : `Remains unlocked for ${unlockMinutes} minutes after server-side verification.`}
+                    ? `সবগুলো ধাপ শেষ হলে ভিডিওটি ${UNLOCK_MINUTES} মিনিটের জন্য আনলক থাকবে।`
+                    : `Completing all ${requiredCount} steps unlocks playback for ${UNLOCK_MINUTES} minutes.`}
                 </p>
               </div>
               <span className="font-mono text-lg font-bold text-[#FF426B] tabular-nums">
-                {Math.round((completedIds.length / requiredCount) * 100)}%
+                {completedIds.length}/{requiredCount}
               </span>
             </div>
 
-            {/* Five numbered progress indicators */}
             <div className="mt-4 grid grid-cols-5 gap-2">
-              {Array.from({ length: requiredCount }).map((_, idx) => {
-                const slot = activeSlots[idx];
-                const done = slot ? completedIds.includes(slot.id) : false;
-                const current = idx === completedIds.length;
+              {activeSlots.map((slot, idx) => {
+                const done = completedIds.includes(slot.id);
+                const isCurrent = !allCompleted && idx === completedIds.length;
                 return (
-                  <div key={idx} className="flex flex-col items-center gap-1.5">
-                    <span
-                      className={`flex h-9 w-full items-center justify-center rounded-xl font-mono text-sm font-bold transition-colors tabular-nums ${
-                        done
-                          ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/40'
-                          : current
-                            ? 'bg-[#ED073B] text-white shadow-[0_0_16px_rgba(237,7,59,0.45)]'
-                            : 'bg-white/[0.05] text-[#777777]'
-                      }`}
-                    >
-                      {done ? <CheckCircle2 className="h-4 w-4" /> : idx + 1}
-                    </span>
+                  <div
+                    key={slot.id}
+                    className={`flex h-9 items-center justify-center rounded-xl font-mono text-sm font-bold transition-colors tabular-nums ${
+                      done
+                        ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/40'
+                        : isCurrent
+                          ? 'bg-[#ED073B] text-white shadow-[0_0_16px_rgba(237,7,59,0.45)]'
+                          : 'bg-white/[0.05] text-[#777777]'
+                    }`}
+                  >
+                    {done ? <CheckCircle2 className="h-4 w-4" /> : idx + 1}
                   </div>
                 );
               })}
             </div>
           </div>
 
-          {/* Honest verification error alert */}
-          {verifyError && (
-            <div className="flex items-start gap-3 rounded-xl border border-[#ED073B]/45 bg-[#ED073B]/10 p-3.5 text-xs leading-relaxed text-[#FFD1DC]">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF426B]" />
-              <div>
-                <p className="font-semibold text-white">Verification Unavailable</p>
-                <p className="mt-0.5">{verifyError}</p>
-              </div>
-            </div>
-          )}
-
-          {/* Server verification policy note */}
-          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] p-3.5 text-xs text-amber-100/90">
-            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          {/* Transparent link-visit notice */}
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] p-3.5 text-xs leading-relaxed text-amber-100/90">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <p>
               {lang === 'bn'
-                ? 'নিরাপত্তা নীতি: প্রতিটি ধাপ Cloudflare Worker ও D1 ডেটাবেজে যাচাই করার পরই ভিডিও আনলক হয়।'
-                : 'Security rule: Each step is verified server-side on the POM POM GROUP Cloudflare Worker and D1 database before unlocking playback.'}
+                ? 'স্বচ্ছতা নোট: এটি একটি লিংক-ভিজিট ধাপ (তৃতীয় পক্ষের ভেরিফায়েড অ্যাড-ভিউ নয়)। একসাথে সবগুলো ট্যাব ওপেন না করে প্রতিবার একটি করে লিংক ওপেন করে Continue চাপুন।'
+                : 'Transparency note: Each step is recorded as a link-visit step (not a verified third-party ad view). Links open one at a time only when you tap below.'}
             </p>
           </div>
 
-          {/* Five advertisement cards */}
-          <div className="space-y-2.5">
-            {activeSlots.map((slot, idx) => {
-              const phase = getStepPhase(slot.id, idx);
-              return (
-                <div
-                  key={slot.id}
-                  className={`flex flex-col gap-3 rounded-xl border p-3.5 transition-colors sm:flex-row sm:items-center sm:justify-between ${
-                    phase === 'completed'
-                      ? 'border-emerald-500/30 bg-emerald-500/[0.06]'
-                      : phase === 'ready' || phase === 'countdown' || phase === 'awaiting_verify'
-                        ? 'border-[#ED073B]/45 bg-[#1C141B]'
-                        : 'border-white/[0.07] bg-[#15151D] opacity-70'
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <span
-                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl font-mono text-sm font-bold tabular-nums ${
-                        phase === 'completed'
-                          ? 'bg-emerald-500/20 text-emerald-400'
-                          : phase === 'locked'
-                            ? 'bg-white/[0.05] text-[#777777]'
-                            : 'bg-[#ED073B]/20 text-[#FF426B]'
-                      }`}
-                    >
-                      {phase === 'completed' ? (
-                        <CheckCircle2 className="h-4 w-4" />
-                      ) : phase === 'locked' ? (
-                        <Lock className="h-4 w-4" />
-                      ) : (
-                        idx + 1
-                      )}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-white">
-                        {lang === 'bn' ? slot.titleBn : slot.titleEn}
-                      </p>
-                      <p className="text-xs text-[#999999]">
-                        {slot.networkName} ·{' '}
-                        {phase === 'completed'
-                          ? t('ad.completed')
-                          : phase === 'countdown'
-                            ? `${t('ad.waiting')} (${secondsLeft}s)`
-                            : phase === 'awaiting_verify'
-                              ? 'Ready to verify'
-                              : phase === 'locked'
-                                ? t('ad.locked')
-                                : t('ad.ready')}
-                      </p>
-                    </div>
-                  </div>
+          {stepNotice && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-[#ED073B]/40 bg-[#ED073B]/10 p-3.5 text-xs text-[#FFD1DC]">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF426B]" />
+              <p>{stepNotice}</p>
+            </div>
+          )}
 
-                  <div className="shrink-0">
-                    {phase === 'completed' && (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-400">
-                        <CheckCircle2 className="h-4 w-4" />
-                        {t('ad.completed')}
-                      </span>
-                    )}
-
-                    {phase === 'locked' && (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#777777]">
-                        <Lock className="h-3.5 w-3.5" />
-                        {t('ad.locked')}
-                      </span>
-                    )}
-
-                    {phase === 'ready' && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAd(slot.id, slot.targetUrl)}
-                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#ED073B] to-[#FF426B] px-4 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.02] active:scale-[0.98] sm:w-auto crimson-glow-sm"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        {t('ad.openAd')} {idx + 1}/{requiredCount}
-                      </button>
-                    )}
-
-                    {phase === 'countdown' && (
-                      <button
-                        type="button"
-                        disabled
-                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.06] px-4 py-2 font-mono text-xs font-semibold text-white tabular-nums sm:w-auto"
-                      >
-                        <Clock className="h-3.5 w-3.5 text-[#FF426B]" />
-                        {secondsLeft}s...
-                      </button>
-                    )}
-
-                    {phase === 'awaiting_verify' && (
-                      <button
-                        type="button"
-                        onClick={() => handleVerifyStep(slot.id, idx + 1)}
-                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-[#ED073B] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#FF426B] sm:w-auto"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5" />
-                        {t('ad.verifyStep')} {idx + 1}/{requiredCount}
-                      </button>
-                    )}
-
-                    {phase === 'verifying' && (
-                      <button
-                        type="button"
-                        disabled
-                        className="inline-flex min-h-[40px] w-full items-center justify-center rounded-xl bg-white/10 px-4 py-2 text-xs font-medium text-[#CCCCCC] sm:w-auto"
-                      >
-                        Verifying...
-                      </button>
-                    )}
+          {/* Single active step card */}
+          {!allCompleted && currentSlot && (
+            <div className="rounded-2xl border border-[#ED073B]/45 bg-[#1A131A] p-5 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#ED073B]/20 font-mono text-base font-bold text-[#FF426B] tabular-nums">
+                    {displayStepNumber}/{requiredCount}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-base font-semibold text-white">
+                      {lang === 'bn' ? currentSlot.titleBn : currentSlot.titleEn}
+                    </p>
+                    <p className="truncate text-xs text-[#AAAAAA]">
+                      {currentSlot.networkName} ·{' '}
+                      {lang === 'bn' ? 'লিংক-ভিজিট ধাপ' : 'Link-visit step'}
+                    </p>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              </div>
+
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={handleOpenCurrentAd}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#ED073B] to-[#FF426B] px-5 py-2.5 text-sm font-semibold text-white transition-transform hover:scale-[1.01] active:scale-[0.98] crimson-glow-sm"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  {hasOpenedCurrent
+                    ? lang === 'bn'
+                      ? `আবার লিংক ওপেন করুন (${displayStepNumber}/${requiredCount})`
+                      : `Open Ad Again (${displayStepNumber}/${requiredCount})`
+                    : lang === 'bn'
+                      ? `বিজ্ঞাপন লিংক ওপেন করুন (${displayStepNumber}/${requiredCount})`
+                      : `Open Ad (${displayStepNumber}/${requiredCount})`}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!hasOpenedCurrent || submittingId === currentSlot.id}
+                  onClick={handleContinueStep}
+                  className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-all ${
+                    hasOpenedCurrent && submittingId !== currentSlot.id
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                      : 'cursor-not-allowed bg-white/[0.06] text-[#777777]'
+                  }`}
+                >
+                  {submittingId === currentSlot.id ? (
+                    lang === 'bn' ? 'সংরক্ষণ হচ্ছে...' : 'Saving...'
+                  ) : (
+                    <>
+                      {displayStepNumber === requiredCount
+                        ? lang === 'bn'
+                          ? 'Continue ও ভিডিও প্লে করুন'
+                          : 'Continue & Play Video'
+                        : lang === 'bn'
+                          ? 'Continue'
+                          : 'Continue'}
+                      <ArrowRight className="h-4 w-4" />
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Direct anchor fallback for mobile browsers and strict popup blockers */}
+              {safeCurrentUrl && (popupBlockedId === currentSlot.id || !hasOpenedCurrent) && (
+                <div className="rounded-xl border border-white/[0.08] bg-[#12121A] px-3.5 py-2.5 text-xs text-[#CCCCCC]">
+                  {popupBlockedId === currentSlot.id ? (
+                    <p className="mb-1.5 text-amber-300">
+                      {lang === 'bn'
+                        ? 'পপআপ ব্লকার নতুন ট্যাব আটকে দিলে নিচের সরাসরি লিংকটি ব্যবহার করুন:'
+                        : 'Popup blocked or restricted on this browser? Use the direct link below:'}
+                    </p>
+                  ) : (
+                    <p className="mb-1.5 text-[#999999]">
+                      {lang === 'bn'
+                        ? 'মোবাইল ব্রাউজার বা সরাসরি ওপেন করতে:'
+                        : 'Direct link (recommended on mobile / popup-restricted browsers):'}
+                    </p>
+                  )}
+                  <a
+                    href={safeCurrentUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      markOpened(currentSlot.id);
+                      setPopupBlockedId(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 font-semibold text-[#FF426B] hover:underline break-all"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                    {lang === 'bn'
+                      ? `সরাসরি বিজ্ঞাপন ${displayStepNumber}/${requiredCount} খুলুন`
+                      : `Open Link ${displayStepNumber}/${requiredCount} Directly`}
+                  </a>
+                </div>
+              )}
+            </div>
+          )}
+
+          {allCompleted && (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.08] p-6 text-center">
+              <CheckCircle2 className="h-10 w-10 text-emerald-400" />
+              <p className="mt-3 text-base font-semibold text-white">
+                {lang === 'bn' ? 'সকল ৫টি ধাপ সম্পন্ন হয়েছে!' : 'All 5 Steps Completed!'}
+              </p>
+              <p className="mt-1 text-xs text-[#CCCCCC]">
+                {lang === 'bn'
+                  ? 'ভিডিও আনলক করতে নিচের বাটনে ক্লিক করুন।'
+                  : 'Click below to unlock and play the video.'}
+              </p>
+            </div>
+          )}
         </div>
 
-        {/* Footer final Watch Video button */}
+        {/* Footer */}
         <div className="flex flex-col-reverse items-stretch justify-between gap-3 border-t border-white/10 bg-[#15151D] px-5 py-4 sm:flex-row sm:items-center sm:px-6">
           <button
             type="button"
@@ -373,7 +394,7 @@ export function AdUnlockModal({ open, video, onClose, onUnlocked }: AdUnlockModa
           <button
             type="button"
             disabled={!allCompleted}
-            onClick={handleWatchUnlocked}
+            onClick={() => completeAndUnlock(completedIds)}
             className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold transition-all ${
               allCompleted
                 ? 'bg-gradient-to-r from-[#ED073B] to-[#FF426B] text-white hover:scale-[1.01] crimson-glow'

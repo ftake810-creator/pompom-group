@@ -13,6 +13,7 @@ import type {
   VideoComment,
   VideoItem,
 } from '../types';
+import { PLATFORM_AD_URLS } from '../utils/adPool';
 
 /**
  * STRICTLY SEPARATED DEMO CATALOG DATA
@@ -596,73 +597,28 @@ export const DEMO_AD_GROUPS: AdGroup[] = [
   },
 ];
 
-export const DEMO_ADS: AdSlot[] = [
-  {
-    id: 'ad-1',
+export const DEMO_ADS: AdSlot[] = PLATFORM_AD_URLS.map((targetUrl, index) => {
+  const num = String(index + 1).padStart(2, '0');
+  let networkName = 'Partner Link';
+  try {
+    networkName = new URL(targetUrl).hostname;
+  } catch {
+    networkName = 'Partner Link';
+  }
+  return {
+    id: `ad-pool-${num}`,
     groupId: 'grp-standard',
-    order: 1,
-    titleEn: 'Sponsor Spotlight 01',
-    titleBn: 'স্পনসর স্পটলাইট ০১',
-    networkName: 'Configured Ad Network A',
-    targetUrl: 'https://example.com/sponsor-slot-1',
+    order: index + 1,
+    titleEn: `Sponsor Link ${num}`,
+    titleBn: `স্পনসর লিংক ${num}`,
+    networkName,
+    targetUrl,
     enabled: true,
-    impressions: 42180,
-    verifiedCompletions: 31840,
+    impressions: 0,
+    verifiedCompletions: 0,
     policyCompliant: true,
-  },
-  {
-    id: 'ad-2',
-    groupId: 'grp-standard',
-    order: 2,
-    titleEn: 'Sponsor Spotlight 02',
-    titleBn: 'স্পনসর স্পটলাইট ০২',
-    networkName: 'Configured Ad Network A',
-    targetUrl: 'https://example.com/sponsor-slot-2',
-    enabled: true,
-    impressions: 38920,
-    verifiedCompletions: 28410,
-    policyCompliant: true,
-  },
-  {
-    id: 'ad-3',
-    groupId: 'grp-standard',
-    order: 3,
-    titleEn: 'Partner Campaign 03',
-    titleBn: 'পার্টনার ক্যাম্পেইন ০৩',
-    networkName: 'Configured Ad Network B',
-    targetUrl: 'https://example.com/sponsor-slot-3',
-    enabled: true,
-    impressions: 35600,
-    verifiedCompletions: 25900,
-    policyCompliant: true,
-  },
-  {
-    id: 'ad-4',
-    groupId: 'grp-standard',
-    order: 4,
-    titleEn: 'Partner Campaign 04',
-    titleBn: 'পার্টনার ক্যাম্পেইন ০৪',
-    networkName: 'Configured Ad Network B',
-    targetUrl: 'https://example.com/sponsor-slot-4',
-    enabled: true,
-    impressions: 32140,
-    verifiedCompletions: 23450,
-    policyCompliant: true,
-  },
-  {
-    id: 'ad-5',
-    groupId: 'grp-standard',
-    order: 5,
-    titleEn: 'Final Partner Offer 05',
-    titleBn: 'চূড়ান্ত পার্টনার অফার ০৫',
-    networkName: 'Configured Ad Network C',
-    targetUrl: 'https://example.com/sponsor-slot-5',
-    enabled: true,
-    impressions: 29870,
-    verifiedCompletions: 22190,
-    policyCompliant: true,
-  },
-];
+  };
+});
 
 export const DEMO_PLANS: MembershipPlan[] = [
   {
