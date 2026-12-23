@@ -313,17 +313,17 @@ export function AdminDashboard() {
   );
 
   return (
-    <div className="flex min-h-screen overflow-x-clip bg-[#08080C] text-white">
+    <div className="flex min-h-screen overflow-x-clip bg-[#050507] text-white">
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 border-r border-white/[0.08] bg-[#0B0B11] lg:block">
+      <aside className="hidden w-64 shrink-0 border-r border-white/[0.07] bg-[#08080D]/90 backdrop-blur-md lg:block">
         <div className="sticky top-0 h-screen">{sidebarContent}</div>
       </aside>
 
       {/* Mobile Drawer */}
       {sidebarOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
-          <div className="fixed inset-0 bg-black/75 backdrop-blur-sm" onClick={() => setSidebarOpen(false)} />
-          <aside className="fixed inset-y-0 left-0 w-72 max-w-[85vw] border-r border-white/10 bg-[#0B0B11] shadow-2xl">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm" onClick={() => setSidebarOpen(false)} />
+          <aside className="fixed inset-y-0 left-0 w-72 max-w-[85vw] border-r border-[#FF1E42]/20 bg-[#08080D] shadow-[16px_0_48px_rgba(0,0,0,0.75)]">
             {sidebarContent}
           </aside>
         </div>
@@ -331,7 +331,7 @@ export function AdminDashboard() {
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="glass-header sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-white/[0.08] px-3 sm:h-16 sm:px-4 md:px-6">
+        <header className="glass-header sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-white/[0.08] px-3 shadow-[0_1px_0_rgba(255,30,66,0.12)] sm:h-16 sm:px-4 md:px-6">
           <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
               type="button"
@@ -372,38 +372,38 @@ export function AdminDashboard() {
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
-                <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-5">
-                  <p className="text-xs text-[#999999]">Total Users</p>
+                <div className="cinema-card rounded-2xl p-4 sm:p-5">
+                  <p className="text-xs text-[#9C9CA8]">Total Users</p>
                   <p className="mt-1.5 text-2xl font-bold text-white tabular-nums sm:text-3xl">
                     {users.length}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-5">
-                  <p className="text-xs text-[#999999]">Total Videos</p>
+                <div className="cinema-card rounded-2xl p-4 sm:p-5">
+                  <p className="text-xs text-[#9C9CA8]">Total Videos</p>
                   <p className="mt-1.5 text-2xl font-bold text-white tabular-nums sm:text-3xl">
                     {videos.length}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-5">
-                  <p className="text-xs text-[#999999]">Published Videos</p>
+                <div className="cinema-card rounded-2xl p-4 sm:p-5">
+                  <p className="text-xs text-[#9C9CA8]">Published Videos</p>
                   <p className="mt-1.5 text-2xl font-bold text-emerald-400 tabular-nums sm:text-3xl">
                     {publishedVideos.length}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-5">
-                  <p className="text-xs text-[#999999]">Pending Videos</p>
+                <div className="cinema-card rounded-2xl p-4 sm:p-5">
+                  <p className="text-xs text-[#9C9CA8]">Pending Videos</p>
                   <p className="mt-1.5 text-2xl font-bold text-amber-400 tabular-nums sm:text-3xl">
                     {pendingVideos.length}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-5">
-                  <p className="text-xs text-[#999999]">Ad Link Visits</p>
-                  <p className="mt-1.5 text-2xl font-bold text-[#FF426B] tabular-nums sm:text-3xl">
+                <div className="cinema-card rounded-2xl p-4 sm:p-5">
+                  <p className="text-xs text-[#9C9CA8]">Ad Link Visits</p>
+                  <p className="mt-1.5 text-2xl font-bold text-[#FF3B5C] tabular-nums sm:text-3xl">
                     {totalAdClicks}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-5">
-                  <p className="text-xs text-[#999999]">Verified Revenue</p>
+                <div className="cinema-card rounded-2xl p-4 sm:p-5">
+                  <p className="text-xs text-[#9C9CA8]">Verified Revenue</p>
                   <p className="mt-1.5 text-xl font-bold text-white tabular-nums sm:text-2xl">
                     {formatCurrencyBdt(verifiedRevenue, lang)}
                   </p>
@@ -418,27 +418,27 @@ export function AdminDashboard() {
                     setEditingVideo(null);
                     setVideoModalOpen(true);
                   }}
-                  className="flex items-center gap-3 rounded-2xl border border-[#ED073B]/35 bg-[#ED073B]/10 p-4 text-left transition hover:bg-[#ED073B]/20"
+                  className="flex items-center gap-3 rounded-2xl border border-[#FF1E42]/45 bg-gradient-to-br from-[#2A0712] to-[#120D12] p-4 text-left transition hover:border-[#FF1E42] hover:shadow-[0_12px_28px_-14px_rgba(255,30,66,0.5)]"
                 >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#ED073B] text-white">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#D90429] to-[#FF1E42] text-white crimson-glow-sm">
                     <Upload className="h-5 w-5" />
                   </div>
                   <div>
                     <p className="text-sm font-semibold text-white">Upload New Video</p>
-                    <p className="text-xs text-[#CCCCCC]">Add title, thumbnail & banner</p>
+                    <p className="text-xs text-[#CFCFD8]">Add title, thumbnail & banner</p>
                   </div>
                 </button>
                 <button
                   type="button"
                   onClick={() => goTo('ads')}
-                  className="flex items-center gap-3 rounded-2xl border border-white/10 bg-[#15151D] p-4 text-left transition hover:border-white/25"
+                  className="cinema-card cinema-card-hover flex items-center gap-3 rounded-2xl p-4 text-left"
                 >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-[#FF426B]">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.07] text-[#FF3B5C]">
                     <MonitorPlay className="h-5 w-5" />
                   </div>
                   <div>
                     <p className="text-sm font-semibold text-white">Manage {ads.length} Ad Links</p>
-                    <p className="text-xs text-[#999999]">
+                    <p className="text-xs text-[#9C9CA8]">
                       {ads.filter((a) => a.enabled).length} active links configured
                     </p>
                   </div>
@@ -446,14 +446,14 @@ export function AdminDashboard() {
                 <button
                   type="button"
                   onClick={() => goTo('settings')}
-                  className="flex items-center gap-3 rounded-2xl border border-white/10 bg-[#15151D] p-4 text-left transition hover:border-white/25"
+                  className="cinema-card cinema-card-hover flex items-center gap-3 rounded-2xl p-4 text-left"
                 >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-emerald-400">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.07] text-emerald-400">
                     <Settings className="h-5 w-5" />
                   </div>
                   <div>
                     <p className="text-sm font-semibold text-white">App & Website Settings</p>
-                    <p className="text-xs text-[#999999]">APK URL, logo & homepage</p>
+                    <p className="text-xs text-[#9C9CA8]">APK URL, logo & homepage</p>
                   </div>
                 </button>
               </div>

@@ -1,13 +1,14 @@
 @import "tailwindcss";
 
 @theme {
-  --color-bg-base: #08080C;
-  --color-bg-surface: #15151D;
-  --color-bg-elevated: #1D1D28;
-  --color-accent-red: #ED073B;
-  --color-accent-pink: #FF426B;
+  --color-bg-base: #050507;
+  --color-bg-surface: #101016;
+  --color-bg-elevated: #181822;
+  --color-accent-red: #D90429;
+  --color-accent-neon: #FF1E42;
+  --color-accent-pink: #FF3B5C;
   --color-text-primary: #FFFFFF;
-  --color-text-muted: #999999;
+  --color-text-muted: #9C9CA8;
   --font-display: "Outfit", "Hind Siliguri", system-ui, sans-serif;
   --font-sans: "Plus Jakarta Sans", "Hind Siliguri", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
@@ -15,7 +16,7 @@
 
 @layer base {
   html {
-    background-color: #08080C;
+    background-color: #050507;
     color: #FFFFFF;
     font-family: var(--font-sans);
     scroll-behavior: smooth;
@@ -25,7 +26,11 @@
 
   body {
     overflow-x: clip;
-    background-color: #08080C;
+    background-color: #050507;
+    background-image:
+      radial-gradient(ellipse 80% 45% at 50% -12%, rgba(217, 4, 41, 0.14), transparent 70%),
+      radial-gradient(ellipse 40% 30% at 95% 25%, rgba(255, 30, 66, 0.06), transparent 65%);
+    background-attachment: fixed;
     min-height: 100svh;
   }
 
@@ -51,26 +56,44 @@
   text-wrap: balance;
 }
 
-/* Glass surface helpers */
+/* Cinema glass surface helpers */
 .glass-panel {
-  background: rgba(21, 21, 29, 0.78);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-}
-
-.glass-header {
-  background: rgba(8, 8, 12, 0.86);
+  background: rgba(16, 16, 22, 0.8);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
 
-/* Subtle crimson focus glow for primary interactive accents */
+.glass-header {
+  background: rgba(5, 5, 7, 0.86);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+.cinema-card {
+  background: linear-gradient(180deg, rgba(22, 22, 31, 0.92) 0%, rgba(12, 12, 17, 0.96) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.cinema-card-hover {
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.cinema-card-hover:hover {
+  border-color: rgba(255, 30, 66, 0.45);
+  box-shadow: 0 10px 30px -12px rgba(217, 4, 41, 0.32);
+}
+
+/* Neon crimson focus glows for primary interactive accents */
 .crimson-glow {
-  box-shadow: 0 0 28px rgba(237, 7, 59, 0.28);
+  box-shadow: 0 0 32px rgba(255, 30, 66, 0.38), 0 8px 20px -10px rgba(217, 4, 41, 0.55);
 }
 
 .crimson-glow-sm {
-  box-shadow: 0 0 16px rgba(237, 7, 59, 0.22);
+  box-shadow: 0 0 18px rgba(255, 30, 66, 0.28);
+}
+
+.neon-badge-glow {
+  box-shadow: 0 0 38px rgba(255, 30, 66, 0.48), inset 0 0 18px rgba(255, 30, 66, 0.24);
 }
 
 /* Custom sleek scrollbars */
@@ -80,7 +103,7 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #08080C;
+  background: #050507;
 }
 
 ::-webkit-scrollbar-thumb {
@@ -89,7 +112,17 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #ED073B;
+  background: #FF1E42;
+}
+
+/* Hide horizontal scrollbar on touch carousels while keeping scroll */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 /* Smooth fade-in and subtle lift animations (compositor-only) */
@@ -107,7 +140,7 @@
 @keyframes modalReveal {
   from {
     opacity: 0;
-    transform: scale(0.97) translateY(8px);
+    transform: scale(0.96) translateY(10px);
   }
   to {
     opacity: 1;
@@ -133,7 +166,7 @@
 }
 
 .skeleton-shimmer {
-  background: linear-gradient(90deg, #15151D 25%, #20202C 50%, #15151D 75%);
+  background: linear-gradient(90deg, #101016 25%, #1E1E29 50%, #101016 75%);
   background-size: 200% 100%;
   animation: shimmer 1.4s ease-in-out infinite;
 }

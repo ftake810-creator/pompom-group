@@ -109,11 +109,11 @@ export function CategoryPage() {
       </div>
 
       {filteredVideos.length === 0 ? (
-        <div className="rounded-2xl border border-white/10 bg-[#15151D] px-6 py-16 text-center">
-          <p className="text-sm text-[#999999]">{t('common.empty')}</p>
+        <div className="cinema-card rounded-2xl px-6 py-16 text-center">
+          <p className="text-sm text-[#9C9CA8]">{t('common.empty')}</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
           {filteredVideos.map((v) => (
             <VideoCard key={v.id} video={v} />
           ))}

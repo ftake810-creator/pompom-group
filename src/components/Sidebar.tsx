@@ -153,7 +153,7 @@ export function Sidebar({ desktopOpen, mobileOpen, onCloseMobile }: SidebarProps
     <>
       {/* Desktop collapsible sidebar */}
       <aside
-        className={`hidden shrink-0 border-r border-white/[0.07] bg-[#0B0B11] transition-[width] duration-200 lg:block ${
+        className={`hidden shrink-0 border-r border-white/[0.06] bg-[#08080D]/80 backdrop-blur-md transition-[width] duration-200 lg:block ${
           desktopOpen ? 'w-60' : 'w-0 overflow-hidden border-r-0'
         }`}
       >
@@ -164,11 +164,11 @@ export function Sidebar({ desktopOpen, mobileOpen, onCloseMobile }: SidebarProps
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
           <div
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+            className="fixed inset-0 bg-black/80 backdrop-blur-sm"
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-white/10 bg-[#0D0D14] shadow-2xl">
+          <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-[#FF1E42]/20 bg-[#08080D] shadow-[16px_0_48px_rgba(0,0,0,0.75)]">
             <div className="flex h-14 items-center justify-between border-b border-white/[0.08] px-4">
               <BrandMark />
               <button

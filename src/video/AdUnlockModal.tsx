@@ -184,21 +184,21 @@ export function AdUnlockModal({
       aria-modal="true"
       aria-labelledby="ad-unlock-title"
     >
-      <div className="animate-modal flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#12121A] shadow-2xl">
+      <div className="animate-modal flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-[#FF1E42]/30 bg-[#0B0B11] shadow-[0_32px_80px_-16px_rgba(0,0,0,0.92)]">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-white/10 bg-gradient-to-r from-[#220812] to-[#15151D] px-5 py-4 sm:px-6">
+        <div className="flex items-start justify-between gap-4 border-b border-white/10 bg-gradient-to-r from-[#280610] via-[#140B11] to-[#0E0E15] px-5 py-4 sm:px-6">
           <div className="min-w-0">
             <h2 id="ad-unlock-title" className="text-xl font-bold text-white">
               {t('ad.title')}
             </h2>
-            <p className="mt-0.5 truncate text-xs text-[#CCCCCC]">
+            <p className="mt-0.5 truncate text-xs text-[#D0D0DC]">
               {lang === 'bn' ? video.titleBn : video.titleEn}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#999999] transition-colors hover:bg-white/10 hover:text-white"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-[#B8B8C6] transition-colors hover:bg-white/15 hover:text-white"
             aria-label={t('ad.close')}
           >
             <X className="h-5 w-5" />
@@ -208,7 +208,7 @@ export function AdUnlockModal({
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
           {/* Progress indicator */}
-          <div className="rounded-2xl border border-white/[0.08] bg-[#15151D] p-4">
+          <div className="cinema-card rounded-2xl p-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-sm font-semibold text-white tabular-nums">
@@ -218,30 +218,38 @@ export function AdUnlockModal({
                       ? `ধাপ ${displayStepNumber}/${requiredCount} · সম্পন্ন: ${completedIds.length}/${requiredCount}`
                       : `Step ${displayStepNumber}/${requiredCount} · Completed: ${completedIds.length}/${requiredCount}`}
                 </p>
-                <p className="mt-0.5 text-xs text-[#999999]">
+                <p className="mt-0.5 text-xs text-[#9C9CA8]">
                   {lang === 'bn'
                     ? `সবগুলো ধাপ শেষ হলে ভিডিওটি ${UNLOCK_MINUTES} মিনিটের জন্য আনলক থাকবে।`
                     : `Completing all ${requiredCount} steps unlocks playback for ${UNLOCK_MINUTES} minutes.`}
                 </p>
               </div>
-              <span className="font-mono text-lg font-bold text-[#FF426B] tabular-nums">
+              <span className="font-mono text-lg font-bold text-[#FF3B5C] tabular-nums">
                 {completedIds.length}/{requiredCount}
               </span>
             </div>
 
-            <div className="mt-4 grid grid-cols-5 gap-2">
+            {/* Smooth neon crimson progress bar */}
+            <div className="mt-3.5 h-2 w-full overflow-hidden rounded-full bg-white/[0.07]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#D90429] to-[#FF1E42] shadow-[0_0_12px_rgba(255,30,66,0.75)] transition-all duration-300"
+                style={{ width: `${Math.min(100, (completedIds.length / requiredCount) * 100)}%` }}
+              />
+            </div>
+
+            <div className="mt-3.5 grid grid-cols-5 gap-2">
               {activeSlots.map((slot, idx) => {
                 const done = completedIds.includes(slot.id);
                 const isCurrent = !allCompleted && idx === completedIds.length;
                 return (
                   <div
                     key={slot.id}
-                    className={`flex h-9 items-center justify-center rounded-xl font-mono text-sm font-bold transition-colors tabular-nums ${
+                    className={`flex h-9 items-center justify-center rounded-xl font-mono text-sm font-bold transition-all tabular-nums ${
                       done
-                        ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/40'
+                        ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/45'
                         : isCurrent
-                          ? 'bg-[#ED073B] text-white shadow-[0_0_16px_rgba(237,7,59,0.45)]'
-                          : 'bg-white/[0.05] text-[#777777]'
+                          ? 'bg-gradient-to-br from-[#D90429] to-[#FF1E42] text-white shadow-[0_0_18px_rgba(255,30,66,0.55)]'
+                          : 'bg-white/[0.05] text-[#777785]'
                     }`}
                   >
                     {done ? <CheckCircle2 className="h-4 w-4" /> : idx + 1}

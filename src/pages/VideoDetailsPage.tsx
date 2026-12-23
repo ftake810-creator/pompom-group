@@ -442,7 +442,7 @@ export function VideoDetailsPage() {
       {/* Related Videos Column */}
       <aside className="space-y-4 xl:col-span-4">
         <h2 className="text-lg font-bold text-white">{t('video.related')}</h2>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-1">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-1">
           {relatedVideos.map((item) => (
             <VideoCard key={item.id} video={item} compact />
           ))}

@@ -101,7 +101,7 @@ export function VideoPlayer({
   return (
     <div
       ref={containerRef}
-      className={`overflow-hidden rounded-2xl border border-white/10 bg-[#0D0D14] shadow-2xl ${
+      className={`overflow-hidden rounded-3xl border border-white/10 bg-[#050507] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] ${
         isFullscreen ? 'fixed inset-0 z-[80] flex flex-col justify-center rounded-none border-0 bg-black p-2 sm:p-4' : ''
       }`}
     >
@@ -113,13 +113,13 @@ export function VideoPlayer({
         imgClassName={playing ? 'scale-[1.03] brightness-90' : 'brightness-75'}
       >
         {/* Top gradient scrim */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/80 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/85 to-transparent" />
 
         {/* Subtle playback indicator */}
         <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-3">
           <div className="min-w-0">
             {isUnlocked && unlockSession && remainingMins > 0 && (
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/70 px-2.5 py-1 text-xs font-medium text-emerald-400 backdrop-blur-md tabular-nums">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1 text-xs font-medium text-emerald-400 backdrop-blur-md ring-1 ring-emerald-500/30 tabular-nums">
                 {unlockSession.linkVisitOnly
                   ? `Unlocked · ${remainingMins}m remaining`
                   : unlockSession.previewMode
@@ -128,15 +128,15 @@ export function VideoPlayer({
               </span>
             )}
           </div>
-          <span className="rounded-lg bg-black/65 px-2.5 py-1 font-mono text-[11px] font-semibold text-white backdrop-blur-md">
+          <span className="rounded-md bg-black/70 px-2.5 py-1 font-mono text-[11px] font-semibold text-white backdrop-blur-md ring-1 ring-white/10">
             {quality}
           </span>
         </div>
 
         {/* Locked Overlay */}
         {!isUnlocked ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center overflow-y-auto bg-black/75 p-3.5 text-center backdrop-blur-[3px] sm:p-6">
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#ED073B]/20 text-[#FF426B] ring-1 ring-[#ED073B]/40 sm:h-16 sm:w-16">
+          <div className="absolute inset-0 flex flex-col items-center justify-center overflow-y-auto bg-[radial-gradient(circle_at_center,rgba(217,4,41,0.22)_0%,rgba(5,5,7,0.88)_65%)] p-3.5 text-center backdrop-blur-[4px] sm:p-6">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-[#FF1E42]/60 bg-[#FF1E42]/20 text-[#FF3B5C] neon-badge-glow sm:h-16 sm:w-16">
               {video.accessType === 'premium' ? (
                 <Crown className="h-5 w-5 sm:h-8 sm:w-8" />
               ) : (
@@ -144,7 +144,7 @@ export function VideoPlayer({
               )}
             </span>
 
-            <h3 className="mt-2.5 max-w-md text-base font-bold text-white sm:mt-4 sm:text-xl md:text-2xl text-balance">
+            <h3 className="mt-2.5 max-w-md text-base font-bold text-white text-balance sm:mt-4 sm:text-xl md:text-2xl">
               {video.accessType === 'premium'
                 ? lang === 'bn'
                   ? 'প্রিমিয়াম কন্টেন্ট লক করা আছে'
@@ -152,7 +152,7 @@ export function VideoPlayer({
                 : t('video.unlockToWatch')}
             </h3>
 
-            <p className="mt-1.5 line-clamp-2 max-w-md text-xs text-[#CCCCCC] sm:mt-2 sm:line-clamp-none sm:text-sm">
+            <p className="mt-1.5 line-clamp-2 max-w-md text-xs text-[#CFCFD8] sm:mt-2 sm:line-clamp-none sm:text-sm">
               {video.accessType === 'premium'
                 ? lang === 'bn'
                   ? 'এই এক্সক্লুসিভ ভিডিওটি দেখতে ভেরিফায়েড পেমেন্টের মাধ্যমে অ্যাক্সেস কিনুন। সুরক্ষিত স্ট্রিম URL পাবলিকভাবে প্রকাশ করা হয় না।'
@@ -167,7 +167,7 @@ export function VideoPlayer({
                 <button
                   type="button"
                   onClick={onRequestPurchase}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#ED073B] to-[#FF426B] px-5 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.02] crimson-glow-sm sm:min-h-[44px] sm:px-6 sm:py-2.5 sm:text-sm"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-6 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.03] crimson-glow sm:min-h-[46px] sm:px-7 sm:text-sm"
                 >
                   <Crown className="h-4 w-4" />
                   {t('video.purchaseToWatch')} ({formatCurrencyBdt(video.priceBdt ?? 299, lang)})
@@ -176,7 +176,7 @@ export function VideoPlayer({
                 <button
                   type="button"
                   onClick={onRequestUnlock}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#ED073B] to-[#FF426B] px-5 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.02] crimson-glow-sm sm:min-h-[44px] sm:px-6 sm:py-2.5 sm:text-sm"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-6 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.03] crimson-glow sm:min-h-[46px] sm:px-7 sm:text-sm"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   {t('video.watchVideo')}

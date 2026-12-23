@@ -18,7 +18,7 @@ export function MainLayout() {
   };
 
   return (
-    <div className="min-h-screen overflow-x-clip bg-[#08080C] text-white">
+    <div className="min-h-screen overflow-x-clip bg-transparent text-white">
       <Header onToggleSidebar={handleToggleSidebar} />
       <div className="flex min-h-[calc(100vh-3.5rem)] md:min-h-[calc(100vh-4rem)]">
         <Sidebar
