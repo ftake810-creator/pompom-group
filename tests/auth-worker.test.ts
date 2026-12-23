@@ -8,7 +8,9 @@ import type { D1Database, D1PreparedStatement, WorkerEnv } from '../worker/types
 function createSqliteD1Adapter(schemaSql: string): { db: D1Database; raw: Database } {
   const sqlite = new Database(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
-  sqlite.exec(schemaSql);
+  if (schemaSql.trim()) {
+    sqlite.exec(schemaSql);
+  }
 
   const makeStatement = (sql: string, params: unknown[] = []): D1PreparedStatement => ({
     bind(...values: unknown[]) {
@@ -102,6 +104,152 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(okBody.database).toBe('pom-pom-group-db');
     expect(okBody.dbBound).toBe(true);
     expect(okBody.schemaReady).toBe(true);
+  });
+
+  it('handles an empty unmigrated D1 database without HTTP 500, creates missing tables safely, preserves existing users, and auto-logs in', async () => {
+    // 1. Missing DB binding returns structured JSON 503 instead of uncaught 500
+    const noDbRes = await apiCall({} as WorkerEnv, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Test User',
+        email: 'test@example.com',
+        mobile: '+8801712345678',
+        password: 'StrongPassword1',
+        confirmPassword: 'StrongPassword1',
+      },
+    });
+    expect(noDbRes.status).toBe(503);
+    const noDbJson = (await noDbRes.json()) as { error: string; code: string };
+    expect(noDbJson.code).toBe('DB_BINDING_MISSING');
+
+    // 2. Completely empty DB (zero tables) — /api/health reports missingTables read-only
+    const { db } = createSqliteD1Adapter('');
+    const env: WorkerEnv = { DB: db };
+    const preHealth = await apiCall(env, '/api/health');
+    expect(preHealth.status).toBe(503);
+    const preBody = (await preHealth.json()) as {
+      ok: boolean;
+      dbBound: boolean;
+      schemaReady: boolean;
+      missingTables: string[];
+    };
+    expect(preBody.dbBound).toBe(true);
+    expect(preBody.schemaReady).toBe(false);
+    expect(preBody.missingTables).toContain('users');
+    expect(preBody.missingTables).toContain('sessions');
+
+    // 3. Registration succeeds on first call without HTTP 500 and sets HttpOnly session cookie
+    const regRes = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'New Member',
+        email: 'newmember@example.com',
+        mobile: '+8801711220099',
+        password: 'StrongPassword1',
+        confirmPassword: 'StrongPassword1',
+      },
+    });
+    expect(regRes.status).toBe(201);
+    const cookie = extractSessionCookie(regRes);
+    expect(cookie).toBeTruthy();
+    const regData = (await regRes.json()) as { user: { id: string; email: string; role: string } };
+    expect(regData.user.email).toBe('newmember@example.com');
+    expect(regData.user.role).toBe('user');
+
+    // 4. All required tables now exist and /api/health returns 200 ok: true
+    const postHealth = await apiCall(env, '/api/health');
+    expect(postHealth.status).toBe(200);
+    const postBody = (await postHealth.json()) as {
+      ok: boolean;
+      schemaReady: boolean;
+      missingTables: string[];
+    };
+    expect(postBody.ok).toBe(true);
+    expect(postBody.schemaReady).toBe(true);
+    expect(postBody.missingTables.length).toBe(0);
+
+    // 5. Session persists across refresh (auto-login after registration)
+    const sessionRes = await apiCall(env, '/api/auth/session', { cookie });
+    expect(sessionRes.status).toBe(200);
+    const sessionData = (await sessionRes.json()) as { user: { id: string } };
+    expect(sessionData.user.id).toBe(regData.user.id);
+
+    // 6. Existing user record is preserved and duplicates are rejected cleanly with 409
+    const dupEmailRes = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Another User',
+        email: 'newmember@example.com',
+        mobile: '+8801811220099',
+        password: 'StrongPassword1',
+        confirmPassword: 'StrongPassword1',
+      },
+    });
+    expect(dupEmailRes.status).toBe(409);
+
+    const dupMobileRes = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Another User',
+        email: 'different@example.com',
+        mobile: '+8801711220099',
+        password: 'StrongPassword1',
+        confirmPassword: 'StrongPassword1',
+      },
+    });
+    expect(dupMobileRes.status).toBe(409);
+
+    // 7. Mobile login works for the newly registered user
+    const mobileLogin = await apiCall(env, '/api/auth/login', {
+      method: 'POST',
+      body: {
+        method: 'mobile',
+        identifier: '+8801711220099',
+        password: 'StrongPassword1',
+      },
+    });
+    expect(mobileLogin.status).toBe(200);
+  });
+
+  it('returns safe JSON error without leaking passwords when D1 throws unexpectedly', async () => {
+    const brokenDb = {
+      prepare() {
+        return {
+          bind() {
+            return this;
+          },
+          async first() {
+            throw new Error('simulated D1 outage');
+          },
+          async all() {
+            throw new Error('simulated D1 outage');
+          },
+          async run() {
+            throw new Error('simulated D1 outage');
+          },
+        };
+      },
+      async batch() {
+        throw new Error('simulated D1 outage');
+      },
+    } as unknown as D1Database;
+
+    const secretPw = 'TopSecretPass#987';
+    const res = await apiCall({ DB: brokenDb }, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Test Fail',
+        email: 'fail@example.com',
+        mobile: '+8801712345679',
+        password: secretPw,
+        confirmPassword: secretPw,
+      },
+    });
+    expect(res.status).toBe(500);
+    const text = await res.text();
+    const parsed = JSON.parse(text) as { error: string; code: string };
+    expect(parsed.code).toBe('INTERNAL_DB_ERROR');
+    expect(text).not.toContain(secretPw);
   });
 
   it('supports one-time first-run admin setup, locks out repeats, and persists HttpOnly cookie session', async () => {

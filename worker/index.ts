@@ -17,6 +17,269 @@ const AVATAR_TONES = [
   'from-[#C81D4E] to-[#26121C]',
 ];
 
+const REQUIRED_TABLES = [
+  'users',
+  'sessions',
+  'creators',
+  'videos',
+  'subscriptions',
+  'advertisements',
+  'video_unlocks',
+  'comments',
+  'likes',
+  'saved_videos',
+  'watch_history',
+] as const;
+
+/**
+ * Repeatable, non-destructive DDL matching migrations/0001_initial_schema.sql.
+ * Never drops, truncates, or alters existing user records.
+ */
+const SCHEMA_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    mobile TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'creator', 'admin')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'pending')),
+    avatar_tone TEXT NOT NULL DEFAULT 'from-[#ED073B] to-[#6B0520]',
+    membership_plan_id TEXT,
+    membership_expires_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_users_role ON users(role)`,
+  `CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)`,
+  `CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    user_agent TEXT,
+    ip_prefix TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS creators (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    handle TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    logo_url TEXT,
+    banner_url TEXT,
+    accent_tone TEXT NOT NULL DEFAULT 'from-[#ED073B] to-[#6B0520]',
+    subscribers_count INTEGER NOT NULL DEFAULT 0,
+    total_views INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('active', 'suspended', 'pending')),
+    verified INTEGER NOT NULL DEFAULT 0,
+    consent_declared INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_creators_owner ON creators(owner_user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_creators_status ON creators(status)`,
+  `CREATE TABLE IF NOT EXISTS videos (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    title_en TEXT NOT NULL,
+    title_bn TEXT NOT NULL,
+    description_en TEXT NOT NULL DEFAULT '',
+    description_bn TEXT NOT NULL DEFAULT '',
+    thumbnail_url TEXT,
+    duration_sec INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    likes_count INTEGER NOT NULL DEFAULT 0,
+    category_slug TEXT NOT NULL,
+    access_type TEXT NOT NULL DEFAULT 'free' CHECK (access_type IN ('free', 'ad_gated', 'premium')),
+    price_bdt INTEGER,
+    download_allowed INTEGER NOT NULL DEFAULT 0,
+    age_restricted INTEGER NOT NULL DEFAULT 0,
+    ad_group_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('approved', 'pending', 'rejected', 'removed')),
+    consent_declared INTEGER NOT NULL DEFAULT 0,
+    protected_stream_key TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (channel_id) REFERENCES creators(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_videos_status ON videos(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_videos_category ON videos(category_slug)`,
+  `CREATE INDEX IF NOT EXISTS idx_videos_channel ON videos(channel_id)`,
+  `CREATE TABLE IF NOT EXISTS subscriptions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    channel_id TEXT,
+    plan_id TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending', 'expired', 'cancelled')),
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (channel_id) REFERENCES creators(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_user_channel ON subscriptions(user_id, channel_id) WHERE channel_id IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS advertisements (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL DEFAULT 'grp-standard',
+    sort_order INTEGER NOT NULL DEFAULT 1,
+    title_en TEXT NOT NULL,
+    title_bn TEXT NOT NULL,
+    network_name TEXT NOT NULL DEFAULT 'Partner Network',
+    target_url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    impressions INTEGER NOT NULL DEFAULT 0,
+    verified_completions INTEGER NOT NULL DEFAULT 0,
+    required_ads INTEGER NOT NULL DEFAULT 5,
+    countdown_seconds INTEGER NOT NULL DEFAULT 5,
+    unlock_duration_minutes INTEGER NOT NULL DEFAULT 60,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ads_group_order ON advertisements(group_id, sort_order)`,
+  `CREATE TABLE IF NOT EXISTS video_unlocks (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    video_id TEXT NOT NULL,
+    group_id TEXT NOT NULL DEFAULT 'grp-standard',
+    completed_ad_ids_json TEXT NOT NULL DEFAULT '[]',
+    last_step_at TEXT,
+    unlocked_until TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_video_unlocks_user_video ON video_unlocks(user_id, video_id)`,
+  `CREATE TABLE IF NOT EXISTS comments (
+    id TEXT PRIMARY KEY,
+    video_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    content TEXT NOT NULL,
+    likes_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'visible' CHECK (status IN ('visible', 'flagged', 'removed')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_comments_video ON comments(video_id)`,
+  `CREATE TABLE IF NOT EXISTS likes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, video_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS saved_videos (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, video_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS watch_history (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    progress_sec INTEGER NOT NULL DEFAULT 0,
+    watched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, video_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_watch_history_user ON watch_history(user_id, watched_at DESC)`,
+];
+
+const initializedDbs = new WeakSet<object>();
+
+async function ensureRequiredSchema(db: WorkerEnv['DB']): Promise<void> {
+  if (initializedDbs.has(db)) return;
+  for (const statement of SCHEMA_STATEMENTS) {
+    await db.prepare(statement).run();
+  }
+  initializedDbs.add(db);
+}
+
+async function getMissingTables(db: WorkerEnv['DB']): Promise<string[]> {
+  const res = await db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+    .all<{ name: string }>();
+  const existing = new Set(res.results.map((r) => r.name));
+  return REQUIRED_TABLES.filter((tableName) => !existing.has(tableName));
+}
+
+function logSafeError(context: string, path: string, method: string, err: unknown): void {
+  const errorName = err instanceof Error ? err.name : 'UnknownError';
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  // Strip any accidental long SQL/token fragments and never log request bodies or env secrets.
+  const safeMessage = rawMessage.slice(0, 240);
+  console.error('[PPG_WORKER_ERROR]', { context, path, method, errorName, safeMessage });
+}
+
+function mapApiErrorResponse(
+  err: unknown,
+  path: string,
+  method: string,
+  cors: Record<string, string>
+): Response {
+  logSafeError('api_handler', path, method, err);
+  const rawMessage = err instanceof Error ? err.message : '';
+  const lower = rawMessage.toLowerCase();
+
+  if (lower.includes('unique constraint failed') && lower.includes('users.email')) {
+    return jsonResponse(
+      { error: 'An account with this email already exists.', code: 'EMAIL_EXISTS' },
+      { status: 409, headers: cors }
+    );
+  }
+  if (lower.includes('unique constraint failed') && lower.includes('users.mobile')) {
+    return jsonResponse(
+      { error: 'An account with this mobile number already exists.', code: 'MOBILE_EXISTS' },
+      { status: 409, headers: cors }
+    );
+  }
+  if (lower.includes('unique constraint failed')) {
+    return jsonResponse(
+      { error: 'A record with those details already exists.', code: 'DUPLICATE_RECORD' },
+      { status: 409, headers: cors }
+    );
+  }
+  if (lower.includes('no such table')) {
+    return jsonResponse(
+      {
+        error:
+          'Required D1 database tables are missing on pom-pom-group-db. Apply migrations/0001_initial_schema.sql in Cloudflare D1.',
+        code: 'DB_SCHEMA_MISSING',
+      },
+      { status: 503, headers: cors }
+    );
+  }
+  if (lower.includes('no such column')) {
+    return jsonResponse(
+      {
+        error:
+          'Database schema is out of date. Apply the safe migration without deleting existing user records.',
+        code: 'DB_SCHEMA_OUTDATED',
+      },
+      { status: 503, headers: cors }
+    );
+  }
+
+  return jsonResponse(
+    {
+      error: 'Account service encountered a database error. Please try again shortly.',
+      code: 'INTERNAL_DB_ERROR',
+    },
+    { status: 500, headers: cors }
+  );
+}
+
 function jsonResponse(
   data: unknown,
   init: { status?: number; headers?: Record<string, string>; setCookie?: string } = {}
@@ -157,26 +420,32 @@ async function readJsonBody<T = Record<string, unknown>>(request: Request): Prom
 }
 
 async function toPublicUser(env: WorkerEnv, row: DbUserRow): Promise<PublicUserPayload> {
-  const subs = await env.DB.prepare(
-    `SELECT channel_id FROM subscriptions WHERE user_id = ? AND channel_id IS NOT NULL AND status = 'active'`
-  )
-    .bind(row.id)
-    .all<{ channel_id: string }>();
+  let subscribedChannelIds: string[] = [];
+  try {
+    const subs = await env.DB.prepare(
+      `SELECT channel_id FROM subscriptions WHERE user_id = ? AND channel_id IS NOT NULL AND status = 'active'`
+    )
+      .bind(row.id)
+      .all<{ channel_id: string }>();
+    subscribedChannelIds = subs.results.map((r) => r.channel_id);
+  } catch (err) {
+    logSafeError('toPublicUser_subscriptions', '/api/auth', 'SELECT', err);
+  }
 
   return {
     id: row.id,
     fullName: row.full_name,
     email: row.email,
     mobile: row.mobile,
-    avatarTone: row.avatar_tone,
+    avatarTone: row.avatar_tone || AVATAR_TONES[0],
     role: row.role,
     status: row.status,
-    joinedAt: row.created_at.slice(0, 10),
+    joinedAt: (row.created_at ?? new Date().toISOString()).slice(0, 10),
     membershipPlanId: row.membership_plan_id ?? undefined,
     membershipExpiresAt: row.membership_expires_at ?? undefined,
     verifiedByBackend: true,
     purchasedVideoIds: [],
-    subscribedChannelIds: subs.results.map((r) => r.channel_id),
+    subscribedChannelIds,
   };
 }
 
@@ -251,7 +520,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     return jsonResponse({ error: 'Cross-origin request rejected.' }, { status: 403, headers: cors });
   }
 
-  // Health check (verifies DB binding and D1 schema readiness without leaking secrets)
+  // Health check (read-only: reports DB binding & missing tables without leaking secrets)
   if (path === '/api/health' && method === 'GET') {
     if (!env.DB) {
       return jsonResponse(
@@ -261,25 +530,27 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
           database: 'pom-pom-group-db',
           dbBound: false,
           schemaReady: false,
+          missingTables: [...REQUIRED_TABLES],
         },
         { status: 503, headers: cors }
       );
     }
     try {
-      const table = await env.DB.prepare(
-        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users' LIMIT 1`
-      ).first<{ name: string }>();
+      const missingTables = await getMissingTables(env.DB);
+      const schemaReady = missingTables.length === 0;
       return jsonResponse(
         {
-          ok: true,
+          ok: schemaReady,
           service: 'pom-pom-group-api',
           database: 'pom-pom-group-db',
           dbBound: true,
-          schemaReady: Boolean(table),
+          schemaReady,
+          missingTables,
         },
-        { headers: cors }
+        { status: schemaReady ? 200 : 503, headers: cors }
       );
-    } catch {
+    } catch (err) {
+      logSafeError('health_check', path, method, err);
       return jsonResponse(
         {
           ok: false,
@@ -287,6 +558,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
           database: 'pom-pom-group-db',
           dbBound: true,
           schemaReady: false,
+          error: 'Unable to inspect Cloudflare D1 database tables.',
         },
         { status: 500, headers: cors }
       );
@@ -295,10 +567,17 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
 
   if (!env.DB) {
     return jsonResponse(
-      { error: 'Cloudflare D1 database binding (DB) is not configured on this Worker.' },
+      {
+        error: 'Cloudflare D1 database binding (DB) is not configured on this Worker.',
+        code: 'DB_BINDING_MISSING',
+      },
       { status: 503, headers: cors }
     );
   }
+
+  try {
+    // Safely ensure missing tables exist without modifying or deleting any existing records
+    await ensureRequiredSchema(env.DB);
 
   // ---------------------------------------------------------------------------
   // AUTH: Admin setup status (used for first-run admin claim when secrets unset)
@@ -1032,6 +1311,9 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   }
 
   return jsonResponse({ error: 'API route not found.' }, { status: 404, headers: cors });
+  } catch (err) {
+    return mapApiErrorResponse(err, path, method, cors);
+  }
 }
 
 export default {
