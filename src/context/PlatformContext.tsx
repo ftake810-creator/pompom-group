@@ -11,7 +11,7 @@ import {
   DEMO_REPORTS,
   DEMO_SITE_SETTINGS,
   DEMO_TRANSACTIONS,
-  DEMO_USERS,
+  DEMO_CATALOG_USERS,
   DEMO_VIDEOS,
 } from '../services/demoData';
 import type {
@@ -111,7 +111,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [videos, setVideos] = useState<VideoItem[]>(DEMO_VIDEOS);
   const [categories, setCategories] = useState<CategoryItem[]>(DEMO_CATEGORIES);
   const [channels, setChannels] = useState<CreatorChannel[]>(DEMO_CREATORS);
-  const [users, setUsers] = useState<UserProfile[]>(DEMO_USERS);
+  const [users, setUsers] = useState<UserProfile[]>(DEMO_CATALOG_USERS);
   const [comments, setComments] = useState<VideoComment[]>(DEMO_COMMENTS);
   const [ads, setAds] = useState<AdSlot[]>(DEMO_ADS);
   const [adGroups, setAdGroups] = useState<AdGroup[]>(DEMO_AD_GROUPS);

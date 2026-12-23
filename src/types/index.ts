@@ -231,7 +231,6 @@ export interface SiteSettings {
   privacyPolicyBn: string;
   termsEn: string;
   termsBn: string;
-  configuredAdminEmail: string;
 }
 
 export interface ToastMessage {

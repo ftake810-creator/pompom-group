@@ -15,9 +15,9 @@ import type {
 } from '../types';
 
 /**
- * STRICTLY SEPARATED DEMO DATA
- * Replace reads/mutations with live Cloudflare Worker responses via apiClient.ts
- * once existing DIGITAL HUB BD endpoint URLs are configured.
+ * STRICTLY SEPARATED DEMO CATALOG DATA
+ * Authentication, sessions, and roles are handled exclusively by the independent
+ * POM POM GROUP Cloudflare Worker + D1 backend (`worker/index.ts`).
  *
  * Notice:
  * - Zero explicit or adult sample imagery. All visuals are neutral cinematic photography.
@@ -499,20 +499,7 @@ export const DEMO_VIDEOS: VideoItem[] = [
   },
 ];
 
-export const DEMO_USERS: UserProfile[] = [
-  {
-    id: 'usr-admin',
-    fullName: 'Platform Administrator',
-    email: 'ftake810@gmail.com',
-    mobile: '+8801700000001',
-    avatarTone: 'from-[#ED073B] to-[#6B0520]',
-    role: 'admin',
-    status: 'active',
-    joinedAt: '2024-09-01',
-    verifiedByBackend: false,
-    purchasedVideoIds: ['vid-5'],
-    subscribedChannelIds: ['ch-1', 'ch-2'],
-  },
+export const DEMO_CATALOG_USERS: UserProfile[] = [
   {
     id: 'usr-2',
     fullName: 'Tanvir Ahmed',
@@ -938,8 +925,8 @@ export const DEMO_NOTIFICATIONS: NotificationItem[] = [
     type: 'payment_status',
     titleEn: 'Payment Verification Required',
     titleBn: 'পেমেন্ট ভেরিফিকেশন প্রয়োজন',
-    messageEn: 'Live payment verification connects to the DIGITAL HUB BD Cloudflare Worker.',
-    messageBn: 'লাইভ পেমেন্ট ভেরিফিকেশন DIGITAL HUB BD Cloudflare Worker-এর সাথে সংযুক্ত হবে।',
+    messageEn: 'Live payment verification connects to the POM POM GROUP Cloudflare Worker.',
+    messageBn: 'লাইভ পেমেন্ট ভেরিফিকেশন POM POM GROUP Cloudflare Worker-এর সাথে সংযুক্ত হবে।',
     timestamp: '5d ago',
     read: true,
     linkTo: '/purchase/vid-5',
@@ -969,12 +956,11 @@ export const DEMO_SITE_SETTINGS: SiteSettings = {
   showPremiumSection: true,
   showPromoBanner: true,
   privacyPolicyEn:
-    'POM POM GROUP processes account authentication through the existing DIGITAL HUB BD backend. We never expose protected media streams publicly, never store passwords in plaintext, and never sell private user credentials. Session cookies and bearer tokens are managed exclusively via server-side verification.',
+    'POM POM GROUP runs its own independent authentication system backed by Cloudflare Workers and Cloudflare D1. Passwords are salted and hashed using PBKDF2-SHA256, sessions use HTTP-only cookies with SHA-256 token hashes stored server-side, and protected media streams are never exposed publicly.',
   privacyPolicyBn:
-    'POM POM GROUP বিদ্যমান DIGITAL HUB BD ব্যাকএন্ডের মাধ্যমে অ্যাকাউন্ট অথেন্টিকেশন পরিচালনা করে। সুরক্ষিত ভিডিও লিংক কখনোই পাবলিকভাবে প্রকাশ করা হয় না এবং পাসওয়ার্ড সবসময় এনক্রিপ্টেড থাকে।',
+    'POM POM GROUP নিজস্ব স্বাধীন অথেন্টিকেশন সিস্টেম ব্যবহার করে (Cloudflare Workers ও Cloudflare D1)। পাসওয়ার্ড PBKDF2-SHA256 দিয়ে হ্যাশ করা হয়, সেশন HTTP-only কুকির মাধ্যমে সংরক্ষিত থাকে এবং সুরক্ষিত ভিডিও লিংক কখনোই পাবলিকভাবে প্রকাশ করা হয় না।',
   termsEn:
     'Creators must confirm legal ownership and explicit participant consent for every upload. Content involving minors or non-consensual material is strictly prohibited and results in immediate removal and account suspension. Copyright holders may submit complaints directly from any video details page or the legal safety portal.',
   termsBn:
     'প্রতিটি ভিডিও আপলোডের জন্য ক্রিয়েটরকে মালিকানা ও সংশ্লিষ্ট সকলের সম্মতি নিশ্চিত করতে হবে। অপ্রাপ্তবয়স্ক বা সম্মতিবিহীন যেকোনো কন্টেন্ট সম্পূর্ণ নিষিদ্ধ এবং তাৎক্ষণিকভাবে অপসারণ করা হবে।',
-  configuredAdminEmail: 'ftake810@gmail.com',
 };

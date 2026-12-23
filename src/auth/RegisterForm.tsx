@@ -46,7 +46,7 @@ export function RegisterForm({ onSuccess }: RegisterFormProps) {
       return;
     }
 
-    const res = await register({ fullName, email, mobile, password });
+    const res = await register({ fullName, email, mobile, password, confirmPassword });
     if (res.ok && onSuccess) onSuccess();
   };
 

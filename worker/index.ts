@@ -1,0 +1,1006 @@
+import {
+  constantTimeEqualText,
+  generateId,
+  generateSessionToken,
+  hashPassword,
+  hashSessionToken,
+  verifyPassword,
+} from './crypto';
+import type { DbUserRow, PublicUserPayload, UserRole, WorkerEnv } from './types';
+
+const SESSION_COOKIE_NAME = 'ppg_session';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days persistent login
+const AVATAR_TONES = [
+  'from-[#ED073B] to-[#6B0520]',
+  'from-[#FF426B] to-[#3B0816]',
+  'from-[#9A1B3B] to-[#1D1D28]',
+  'from-[#C81D4E] to-[#26121C]',
+];
+
+function jsonResponse(
+  data: unknown,
+  init: { status?: number; headers?: Record<string, string>; setCookie?: string } = {}
+): Response {
+  const headers = new Headers({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    ...init.headers,
+  });
+  if (init.setCookie) {
+    headers.append('Set-Cookie', init.setCookie);
+  }
+  return new Response(JSON.stringify(data), {
+    status: init.status ?? 200,
+    headers,
+  });
+}
+
+function getCorsHeaders(request: Request, env: WorkerEnv): Record<string, string> {
+  const origin = request.headers.get('Origin');
+  if (!origin) return {};
+
+  const reqUrl = new URL(request.url);
+  if (origin === reqUrl.origin) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Requested-With, Authorization',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      Vary: 'Origin',
+    };
+  }
+
+  const allowedList = (env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  if (allowedList.includes(origin)) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Requested-With, Authorization',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      Vary: 'Origin',
+    };
+  }
+
+  return {};
+}
+
+function verifyCsrf(request: Request, env: WorkerEnv): boolean {
+  const method = request.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+
+  const origin = request.headers.get('Origin');
+  if (!origin) {
+    // Allow non-browser / server-to-server requests carrying custom header
+    return request.headers.get('X-Requested-With') === 'XMLHttpRequest';
+  }
+
+  const reqUrl = new URL(request.url);
+  if (origin === reqUrl.origin) return true;
+
+  const allowedList = (env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  return allowedList.includes(origin);
+}
+
+function buildSessionCookie(request: Request, rawToken: string, maxAgeSeconds: number): string {
+  const isHttps = new URL(request.url).protocol === 'https:';
+  const secureFlag = isHttps ? '; Secure' : '';
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(
+    rawToken
+  )}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secureFlag}`;
+}
+
+function buildClearCookie(request: Request): string {
+  const isHttps = new URL(request.url).protocol === 'https:';
+  const secureFlag = isHttps ? '; Secure' : '';
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`;
+}
+
+function parseCookieToken(request: Request): string | null {
+  const cookieHeader = request.headers.get('Cookie');
+  if (!cookieHeader) return null;
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const idx = pair.indexOf('=');
+    if (idx === -1) continue;
+    const key = pair.slice(0, idx).trim();
+    if (key === SESSION_COOKIE_NAME) {
+      try {
+        return decodeURIComponent(pair.slice(idx + 1).trim());
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function normalizeMobile(mobile: string): string {
+  return mobile.replace(/[\s\-()]/g, '').trim();
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isValidMobile(mobile: string): boolean {
+  const digits = mobile.replace(/\+/g, '');
+  return digits.length >= 10 && digits.length <= 15 && /^\d+$/.test(digits);
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+async function readJsonBody<T = Record<string, unknown>>(request: Request): Promise<T | null> {
+  try {
+    return (await request.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function toPublicUser(env: WorkerEnv, row: DbUserRow): Promise<PublicUserPayload> {
+  const subs = await env.DB.prepare(
+    `SELECT channel_id FROM subscriptions WHERE user_id = ? AND channel_id IS NOT NULL AND status = 'active'`
+  )
+    .bind(row.id)
+    .all<{ channel_id: string }>();
+
+  return {
+    id: row.id,
+    fullName: row.full_name,
+    email: row.email,
+    mobile: row.mobile,
+    avatarTone: row.avatar_tone,
+    role: row.role,
+    status: row.status,
+    joinedAt: row.created_at.slice(0, 10),
+    membershipPlanId: row.membership_plan_id ?? undefined,
+    membershipExpiresAt: row.membership_expires_at ?? undefined,
+    verifiedByBackend: true,
+    purchasedVideoIds: [],
+    subscribedChannelIds: subs.results.map((r) => r.channel_id),
+  };
+}
+
+async function createSession(env: WorkerEnv, request: Request, userId: string): Promise<string> {
+  const rawToken = generateSessionToken();
+  const tokenHash = await hashSessionToken(rawToken);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
+  const userAgent = (request.headers.get('User-Agent') ?? '').slice(0, 200);
+  const ip = (request.headers.get('CF-Connecting-IP') ?? '').split('.').slice(0, 3).join('.');
+
+  await env.DB.prepare(
+    `INSERT INTO sessions (id, user_id, token_hash, expires_at, user_agent, ip_prefix)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  )
+    .bind(generateId('ses'), userId, tokenHash, expiresAt, userAgent, ip)
+    .run();
+
+  return rawToken;
+}
+
+async function getAuthenticatedUser(env: WorkerEnv, request: Request): Promise<DbUserRow | null> {
+  const rawToken = parseCookieToken(request);
+  if (!rawToken) return null;
+
+  const tokenHash = await hashSessionToken(rawToken);
+  const row = await env.DB.prepare(
+    `SELECT u.*, s.expires_at AS session_expires_at
+     FROM sessions s
+     INNER JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ?
+     LIMIT 1`
+  )
+    .bind(tokenHash)
+    .first<DbUserRow & { session_expires_at: string }>();
+
+  if (!row) return null;
+
+  if (new Date(row.session_expires_at).getTime() <= Date.now()) {
+    await env.DB.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(tokenHash).run();
+    return null;
+  }
+
+  if (row.status === 'suspended') {
+    return null;
+  }
+
+  return row;
+}
+
+function hasEnvAdminConfigured(env: WorkerEnv): boolean {
+  return Boolean(env.ADMIN_EMAIL?.trim() && env.ADMIN_PASSWORD && env.ADMIN_PASSWORD.length >= 8);
+}
+
+async function adminExistsInDb(env: WorkerEnv): Promise<boolean> {
+  const existing = await env.DB.prepare(
+    `SELECT id FROM users WHERE role = 'admin' LIMIT 1`
+  ).first<{ id: string }>();
+  return Boolean(existing);
+}
+
+export async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+  const cors = getCorsHeaders(request, env);
+
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: cors });
+  }
+
+  if (!verifyCsrf(request, env)) {
+    return jsonResponse({ error: 'Cross-origin request rejected.' }, { status: 403, headers: cors });
+  }
+
+  // Health check
+  if (path === '/api/health' && method === 'GET') {
+    return jsonResponse({ ok: true, service: 'pom-pom-group-api' }, { headers: cors });
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUTH: Admin setup status (used for first-run admin claim when secrets unset)
+  // ---------------------------------------------------------------------------
+  if (path === '/api/auth/admin-setup-status' && method === 'GET') {
+    const envConfigured = hasEnvAdminConfigured(env);
+    const dbHasAdmin = await adminExistsInDb(env);
+    return jsonResponse(
+      {
+        envAdminConfigured: envConfigured,
+        hasAdminAccount: envConfigured || dbHasAdmin,
+        canClaimAdmin: !envConfigured && !dbHasAdmin,
+      },
+      { headers: cors }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUTH: One-time first-run Admin setup (locks itself permanently once claimed)
+  // ---------------------------------------------------------------------------
+  if (path === '/api/auth/setup-admin' && method === 'POST') {
+    if (hasEnvAdminConfigured(env)) {
+      return jsonResponse(
+        { error: 'Admin account is already configured via server secrets.' },
+        { status: 403, headers: cors }
+      );
+    }
+    if (await adminExistsInDb(env)) {
+      return jsonResponse(
+        { error: 'Administrator account has already been created.' },
+        { status: 403, headers: cors }
+      );
+    }
+
+    const body = await readJsonBody<{
+      fullName?: string;
+      email?: string;
+      mobile?: string;
+      password?: string;
+      confirmPassword?: string;
+    }>(request);
+
+    const fullName = (body?.fullName ?? '').trim();
+    const email = normalizeEmail(body?.email ?? '');
+    const mobile = normalizeMobile(body?.mobile ?? '');
+    const password = body?.password ?? '';
+    const confirmPassword = body?.confirmPassword ?? password;
+
+    if (fullName.length < 2) {
+      return jsonResponse({ error: 'Full name is required.' }, { status: 400, headers: cors });
+    }
+    if (!isValidEmail(email)) {
+      return jsonResponse({ error: 'Enter a valid email address.' }, { status: 400, headers: cors });
+    }
+    if (!isValidMobile(mobile)) {
+      return jsonResponse({ error: 'Enter a valid mobile number.' }, { status: 400, headers: cors });
+    }
+    if (password.length < 8) {
+      return jsonResponse(
+        { error: 'Admin password must be at least 8 characters.' },
+        { status: 400, headers: cors }
+      );
+    }
+    if (password !== confirmPassword) {
+      return jsonResponse({ error: 'Passwords do not match.' }, { status: 400, headers: cors });
+    }
+
+    const existingConflict = await env.DB.prepare(
+      `SELECT id FROM users WHERE email = ? OR mobile = ? LIMIT 1`
+    )
+      .bind(email, mobile)
+      .first<{ id: string }>();
+    if (existingConflict) {
+      return jsonResponse(
+        { error: 'That email or mobile number is already registered.' },
+        { status: 409, headers: cors }
+      );
+    }
+
+    const passwordHash = await hashPassword(password);
+    const adminId = generateId('usr');
+    await env.DB.prepare(
+      `INSERT INTO users (id, full_name, email, mobile, password_hash, role, status, avatar_tone)
+       VALUES (?, ?, ?, ?, ?, 'admin', 'active', ?)`
+    )
+      .bind(adminId, fullName, email, mobile, passwordHash, AVATAR_TONES[0])
+      .run();
+
+    const row = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+      .bind(adminId)
+      .first<DbUserRow>();
+    if (!row) {
+      return jsonResponse({ error: 'Failed to create admin account.' }, { status: 500, headers: cors });
+    }
+
+    const rawToken = await createSession(env, request, row.id);
+    const userPayload = await toPublicUser(env, row);
+    return jsonResponse(
+      { user: userPayload },
+      { status: 201, headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUTH: Register (always creates a normal 'user' account — never admin)
+  // ---------------------------------------------------------------------------
+  if (path === '/api/auth/register' && method === 'POST') {
+    const body = await readJsonBody<{
+      fullName?: string;
+      email?: string;
+      mobile?: string;
+      password?: string;
+      confirmPassword?: string;
+    }>(request);
+
+    const fullName = (body?.fullName ?? '').trim();
+    const email = normalizeEmail(body?.email ?? '');
+    const mobile = normalizeMobile(body?.mobile ?? '');
+    const password = body?.password ?? '';
+    const confirmPassword = body?.confirmPassword ?? '';
+
+    if (fullName.length < 2) {
+      return jsonResponse({ error: 'Full name must be at least 2 characters.' }, { status: 400, headers: cors });
+    }
+    if (!isValidEmail(email)) {
+      return jsonResponse({ error: 'Please enter a valid email address.' }, { status: 400, headers: cors });
+    }
+    if (!isValidMobile(mobile)) {
+      return jsonResponse({ error: 'Please enter a valid mobile number (10–15 digits).' }, { status: 400, headers: cors });
+    }
+    if (password.length < 8) {
+      return jsonResponse({ error: 'Password must be at least 8 characters long.' }, { status: 400, headers: cors });
+    }
+    if (password !== confirmPassword) {
+      return jsonResponse({ error: 'Passwords do not match.' }, { status: 400, headers: cors });
+    }
+
+    // Reserve server-configured ADMIN_EMAIL from public registration
+    if (hasEnvAdminConfigured(env) && email === normalizeEmail(env.ADMIN_EMAIL!)) {
+      return jsonResponse(
+        { error: 'This email address is reserved. Please sign in instead.' },
+        { status: 409, headers: cors }
+      );
+    }
+
+    const existing = await env.DB.prepare(
+      `SELECT email, mobile FROM users WHERE email = ? OR mobile = ? LIMIT 1`
+    )
+      .bind(email, mobile)
+      .first<{ email: string; mobile: string }>();
+
+    if (existing) {
+      const msg =
+        existing.email === email
+          ? 'An account with this email already exists.'
+          : 'An account with this mobile number already exists.';
+      return jsonResponse({ error: msg }, { status: 409, headers: cors });
+    }
+
+    const userId = generateId('usr');
+    const passwordHash = await hashPassword(password);
+    const tone = AVATAR_TONES[Math.floor(Math.random() * AVATAR_TONES.length)];
+
+    // Role is hardcoded strictly to 'user' on the server
+    await env.DB.prepare(
+      `INSERT INTO users (id, full_name, email, mobile, password_hash, role, status, avatar_tone)
+       VALUES (?, ?, ?, ?, ?, 'user', 'active', ?)`
+    )
+      .bind(userId, fullName, email, mobile, passwordHash, tone)
+      .run();
+
+    const row = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+      .bind(userId)
+      .first<DbUserRow>();
+
+    if (!row) {
+      return jsonResponse({ error: 'Registration failed.' }, { status: 500, headers: cors });
+    }
+
+    const rawToken = await createSession(env, request, row.id);
+    const userPayload = await toPublicUser(env, row);
+    return jsonResponse(
+      { user: userPayload },
+      { status: 201, headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUTH: Login (Email + Password OR Mobile Number + Password)
+  // ---------------------------------------------------------------------------
+  if (path === '/api/auth/login' && method === 'POST') {
+    const body = await readJsonBody<{
+      method?: 'email' | 'mobile';
+      identifier?: string;
+      password?: string;
+    }>(request);
+
+    const rawIdentifier = (body?.identifier ?? '').trim();
+    const password = body?.password ?? '';
+
+    if (!rawIdentifier || !password) {
+      return jsonResponse(
+        { error: 'Please provide your email/mobile number and password.' },
+        { status: 400, headers: cors }
+      );
+    }
+
+    const loginMethod =
+      body?.method === 'mobile' || (!rawIdentifier.includes('@') && body?.method !== 'email')
+        ? 'mobile'
+        : 'email';
+
+    const identifier =
+      loginMethod === 'email' ? normalizeEmail(rawIdentifier) : normalizeMobile(rawIdentifier);
+
+    // Server-configured admin override (takes precedence when ADMIN_EMAIL & ADMIN_PASSWORD secrets are set)
+    if (
+      hasEnvAdminConfigured(env) &&
+      loginMethod === 'email' &&
+      constantTimeEqualText(identifier, normalizeEmail(env.ADMIN_EMAIL!))
+    ) {
+      const passwordOk = constantTimeEqualText(password, env.ADMIN_PASSWORD!);
+      if (!passwordOk) {
+        return jsonResponse({ error: 'Invalid credentials.' }, { status: 401, headers: cors });
+      }
+
+      let adminRow = await env.DB.prepare(`SELECT * FROM users WHERE email = ? LIMIT 1`)
+        .bind(identifier)
+        .first<DbUserRow>();
+
+      const freshHash = await hashPassword(env.ADMIN_PASSWORD!);
+      if (!adminRow) {
+        const adminId = generateId('usr');
+        let adminMobile = normalizeMobile(env.ADMIN_MOBILE ?? '0000000000');
+        const mobileTaken = await env.DB.prepare(`SELECT id FROM users WHERE mobile = ? LIMIT 1`)
+          .bind(adminMobile)
+          .first<{ id: string }>();
+        if (mobileTaken) {
+          adminMobile = `adm_${generateId('m')}`;
+        }
+        await env.DB.prepare(
+          `INSERT INTO users (id, full_name, email, mobile, password_hash, role, status, avatar_tone)
+           VALUES (?, ?, ?, ?, ?, 'admin', 'active', ?)`
+        )
+          .bind(
+            adminId,
+            (env.ADMIN_NAME ?? 'POM POM GROUP Admin').trim(),
+            identifier,
+            adminMobile,
+            freshHash,
+            AVATAR_TONES[0]
+          )
+          .run();
+        adminRow = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+          .bind(adminId)
+          .first<DbUserRow>();
+      } else if (adminRow.role !== 'admin' || adminRow.status !== 'active') {
+        await env.DB.prepare(
+          `UPDATE users SET role = 'admin', status = 'active', password_hash = ?, updated_at = datetime('now') WHERE id = ?`
+        )
+          .bind(freshHash, adminRow.id)
+          .run();
+        adminRow = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+          .bind(adminRow.id)
+          .first<DbUserRow>();
+      }
+
+      if (!adminRow) {
+        return jsonResponse({ error: 'Unable to initialize admin session.' }, { status: 500, headers: cors });
+      }
+
+      const rawToken = await createSession(env, request, adminRow.id);
+      const userPayload = await toPublicUser(env, adminRow);
+      return jsonResponse(
+        { user: userPayload },
+        { headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
+      );
+    }
+
+    const row =
+      loginMethod === 'email'
+        ? await env.DB.prepare(`SELECT * FROM users WHERE email = ? LIMIT 1`)
+            .bind(identifier)
+            .first<DbUserRow>()
+        : await env.DB.prepare(`SELECT * FROM users WHERE mobile = ? LIMIT 1`)
+            .bind(identifier)
+            .first<DbUserRow>();
+
+    if (!row) {
+      return jsonResponse({ error: 'Invalid credentials.' }, { status: 401, headers: cors });
+    }
+
+    if (row.status === 'suspended') {
+      return jsonResponse(
+        { error: 'This account has been suspended.' },
+        { status: 403, headers: cors }
+      );
+    }
+
+    const valid = await verifyPassword(password, row.password_hash);
+    if (!valid) {
+      return jsonResponse({ error: 'Invalid credentials.' }, { status: 401, headers: cors });
+    }
+
+    const rawToken = await createSession(env, request, row.id);
+    const userPayload = await toPublicUser(env, row);
+    return jsonResponse(
+      { user: userPayload },
+      { headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUTH: Current Session Check & Logout
+  // ---------------------------------------------------------------------------
+  if (path === '/api/auth/session' && method === 'GET') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) {
+      return jsonResponse({ user: null }, { status: 401, headers: cors });
+    }
+    const userPayload = await toPublicUser(env, user);
+    return jsonResponse({ user: userPayload }, { headers: cors });
+  }
+
+  if (path === '/api/auth/logout' && method === 'POST') {
+    const rawToken = parseCookieToken(request);
+    if (rawToken) {
+      const tokenHash = await hashSessionToken(rawToken);
+      await env.DB.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(tokenHash).run();
+    }
+    return jsonResponse(
+      { ok: true },
+      { headers: cors, setCookie: buildClearCookie(request) }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // USER: Profile Update & Library Persistence
+  // ---------------------------------------------------------------------------
+  if (path === '/api/user/profile' && method === 'PATCH') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+
+    const body = await readJsonBody<{ fullName?: string; mobile?: string }>(request);
+    const nextName = (body?.fullName ?? user.full_name).trim();
+    const nextMobile = normalizeMobile(body?.mobile ?? user.mobile);
+
+    if (nextName.length < 2) {
+      return jsonResponse({ error: 'Name must be at least 2 characters.' }, { status: 400, headers: cors });
+    }
+    if (!isValidMobile(nextMobile)) {
+      return jsonResponse({ error: 'Invalid mobile number.' }, { status: 400, headers: cors });
+    }
+
+    const mobileConflict = await env.DB.prepare(
+      `SELECT id FROM users WHERE mobile = ? AND id != ? LIMIT 1`
+    )
+      .bind(nextMobile, user.id)
+      .first<{ id: string }>();
+    if (mobileConflict) {
+      return jsonResponse({ error: 'Mobile number is already in use.' }, { status: 409, headers: cors });
+    }
+
+    await env.DB.prepare(
+      `UPDATE users SET full_name = ?, mobile = ?, updated_at = datetime('now') WHERE id = ?`
+    )
+      .bind(nextName, nextMobile, user.id)
+      .run();
+
+    const updated = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+      .bind(user.id)
+      .first<DbUserRow>();
+    return jsonResponse(
+      { user: updated ? await toPublicUser(env, updated) : null },
+      { headers: cors }
+    );
+  }
+
+  if (path === '/api/user/library' && method === 'GET') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+
+    const [likesRes, savedRes, historyRes, subsRes] = await Promise.all([
+      env.DB.prepare(`SELECT video_id FROM likes WHERE user_id = ?`).bind(user.id).all<{ video_id: string }>(),
+      env.DB.prepare(`SELECT video_id FROM saved_videos WHERE user_id = ? ORDER BY created_at DESC`).bind(user.id).all<{ video_id: string }>(),
+      env.DB.prepare(`SELECT video_id FROM watch_history WHERE user_id = ? ORDER BY watched_at DESC LIMIT 30`).bind(user.id).all<{ video_id: string }>(),
+      env.DB.prepare(`SELECT channel_id FROM subscriptions WHERE user_id = ? AND channel_id IS NOT NULL AND status = 'active'`).bind(user.id).all<{ channel_id: string }>(),
+    ]);
+
+    return jsonResponse(
+      {
+        likedVideoIds: likesRes.results.map((r) => r.video_id),
+        savedVideoIds: savedRes.results.map((r) => r.video_id),
+        watchHistoryIds: historyRes.results.map((r) => r.video_id),
+        subscribedChannelIds: subsRes.results.map((r) => r.channel_id),
+      },
+      { headers: cors }
+    );
+  }
+
+  // Toggle Like
+  const likeMatch = path.match(/^\/api\/videos\/([^/]+)\/like$/);
+  if (likeMatch && method === 'POST') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    const videoId = decodeURIComponent(likeMatch[1]);
+
+    const existing = await env.DB.prepare(`SELECT id FROM likes WHERE user_id = ? AND video_id = ? LIMIT 1`)
+      .bind(user.id, videoId)
+      .first<{ id: string }>();
+
+    if (existing) {
+      await env.DB.prepare(`DELETE FROM likes WHERE id = ?`).bind(existing.id).run();
+      await env.DB.prepare(`UPDATE videos SET likes_count = MAX(0, likes_count - 1) WHERE id = ?`).bind(videoId).run();
+      return jsonResponse({ liked: false }, { headers: cors });
+    }
+
+    await env.DB.prepare(`INSERT INTO likes (id, user_id, video_id) VALUES (?, ?, ?)`)
+      .bind(generateId('lik'), user.id, videoId)
+      .run();
+    await env.DB.prepare(`UPDATE videos SET likes_count = likes_count + 1 WHERE id = ?`).bind(videoId).run();
+    return jsonResponse({ liked: true }, { headers: cors });
+  }
+
+  // Toggle Saved Video
+  const saveMatch = path.match(/^\/api\/videos\/([^/]+)\/save$/);
+  if (saveMatch && method === 'POST') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    const videoId = decodeURIComponent(saveMatch[1]);
+
+    const existing = await env.DB.prepare(
+      `SELECT id FROM saved_videos WHERE user_id = ? AND video_id = ? LIMIT 1`
+    )
+      .bind(user.id, videoId)
+      .first<{ id: string }>();
+
+    if (existing) {
+      await env.DB.prepare(`DELETE FROM saved_videos WHERE id = ?`).bind(existing.id).run();
+      return jsonResponse({ saved: false }, { headers: cors });
+    }
+
+    await env.DB.prepare(`INSERT INTO saved_videos (id, user_id, video_id) VALUES (?, ?, ?)`)
+      .bind(generateId('sav'), user.id, videoId)
+      .run();
+    return jsonResponse({ saved: true }, { headers: cors });
+  }
+
+  // Record Watch History
+  const historyMatch = path.match(/^\/api\/videos\/([^/]+)\/history$/);
+  if (historyMatch && method === 'POST') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    const videoId = decodeURIComponent(historyMatch[1]);
+
+    await env.DB.prepare(
+      `INSERT INTO watch_history (id, user_id, video_id, watched_at)
+       VALUES (?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, video_id) DO UPDATE SET watched_at = datetime('now')`
+    )
+      .bind(generateId('his'), user.id, videoId)
+      .run();
+    return jsonResponse({ ok: true }, { headers: cors });
+  }
+
+  // Post Comment
+  const commentMatch = path.match(/^\/api\/videos\/([^/]+)\/comments$/);
+  if (commentMatch && method === 'POST') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    const videoId = decodeURIComponent(commentMatch[1]);
+    const body = await readJsonBody<{ content?: string }>(request);
+    const content = (body?.content ?? '').trim();
+    if (!content) {
+      return jsonResponse({ error: 'Comment content is required.' }, { status: 400, headers: cors });
+    }
+    const id = generateId('cmt');
+    await env.DB.prepare(
+      `INSERT INTO comments (id, video_id, user_id, author_name, content, status)
+       VALUES (?, ?, ?, ?, ?, 'visible')`
+    )
+      .bind(id, videoId, user.id, user.full_name, content.slice(0, 1500))
+      .run();
+    return jsonResponse(
+      { comment: { id, videoId, userId: user.id, authorName: user.full_name, content, status: 'visible' } },
+      { status: 201, headers: cors }
+    );
+  }
+
+  // Five-Ad Unlock Verification (enforces cooldown & step count against D1)
+  if (path === '/api/ad-unlock/step/verify' && method === 'POST') {
+    const user = await getAuthenticatedUser(env, request);
+    const body = await readJsonBody<{ videoId?: string; adId?: string; stepOrder?: number }>(request);
+    const videoId = (body?.videoId ?? '').trim();
+    const adId = (body?.adId ?? '').trim();
+    const stepOrder = Number(body?.stepOrder ?? 0);
+
+    if (!videoId || !adId || !Number.isInteger(stepOrder) || stepOrder < 1) {
+      return jsonResponse({ verified: false, error: 'Invalid unlock request.' }, { status: 400, headers: cors });
+    }
+
+    const adRow = await env.DB.prepare(
+      `SELECT id, group_id, required_ads, countdown_seconds, unlock_duration_minutes, enabled
+       FROM advertisements WHERE id = ? LIMIT 1`
+    )
+      .bind(adId)
+      .first<{
+        id: string;
+        group_id: string;
+        required_ads: number;
+        countdown_seconds: number;
+        unlock_duration_minutes: number;
+        enabled: number;
+      }>();
+
+    if (!adRow || adRow.enabled !== 1) {
+      return jsonResponse(
+        {
+          verified: false,
+          error: 'Advertisement slot is not configured in D1 yet. Configure active ads in the Admin Dashboard.',
+        },
+        { status: 400, headers: cors }
+      );
+    }
+
+    const now = Date.now();
+    let unlockRow = user
+      ? await env.DB.prepare(
+          `SELECT * FROM video_unlocks WHERE user_id = ? AND video_id = ? ORDER BY created_at DESC LIMIT 1`
+        )
+          .bind(user.id, videoId)
+          .first<{
+            id: string;
+            completed_ad_ids_json: string;
+            last_step_at: string | null;
+            unlocked_until: string | null;
+          }>()
+      : null;
+
+    if (unlockRow?.last_step_at) {
+      const elapsedSec = (now - new Date(unlockRow.last_step_at).getTime()) / 1000;
+      if (elapsedSec < adRow.countdown_seconds) {
+        return jsonResponse(
+          {
+            verified: false,
+            error: `Please wait at least ${adRow.countdown_seconds} seconds between advertisement verifications.`,
+          },
+          { status: 429, headers: cors }
+        );
+      }
+    }
+
+    const completed: string[] = unlockRow
+      ? (JSON.parse(unlockRow.completed_ad_ids_json || '[]') as string[])
+      : [];
+    if (!completed.includes(adId)) {
+      completed.push(adId);
+    }
+
+    const unlockedUntil =
+      completed.length >= adRow.required_ads
+        ? new Date(now + adRow.unlock_duration_minutes * 60 * 1000).toISOString()
+        : null;
+
+    await env.DB.prepare(
+      `UPDATE advertisements SET verified_completions = verified_completions + 1 WHERE id = ?`
+    )
+      .bind(adId)
+      .run();
+
+    if (user) {
+      if (unlockRow) {
+        await env.DB.prepare(
+          `UPDATE video_unlocks
+           SET completed_ad_ids_json = ?, last_step_at = ?, unlocked_until = ?
+           WHERE id = ?`
+        )
+          .bind(JSON.stringify(completed), new Date(now).toISOString(), unlockedUntil, unlockRow.id)
+          .run();
+      } else {
+        await env.DB.prepare(
+          `INSERT INTO video_unlocks (id, user_id, video_id, group_id, completed_ad_ids_json, last_step_at, unlocked_until)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            generateId('unl'),
+            user.id,
+            videoId,
+            adRow.group_id,
+            JSON.stringify(completed),
+            new Date(now).toISOString(),
+            unlockedUntil
+          )
+          .run();
+      }
+    }
+
+    return jsonResponse(
+      {
+        verified: true,
+        serverTimestamp: new Date(now).toISOString(),
+        completedStepCount: completed.length,
+        unlockedUntil: unlockedUntil ?? undefined,
+      },
+      { headers: cors }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADMIN: Strictly server-verified role === 'admin' on every endpoint
+  // ---------------------------------------------------------------------------
+  if (path.startsWith('/api/admin/')) {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) {
+      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    }
+    if (user.role !== 'admin') {
+      return jsonResponse({ error: 'Administrator permission required.' }, { status: 403, headers: cors });
+    }
+
+    if (path === '/api/admin/overview' && method === 'GET') {
+      const [usersCount, videosCount, creatorsCount, adsCount] = await Promise.all([
+        env.DB.prepare(`SELECT COUNT(*) AS count FROM users`).first<{ count: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS count FROM videos`).first<{ count: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS count FROM creators`).first<{ count: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS count FROM advertisements`).first<{ count: number }>(),
+      ]);
+      return jsonResponse(
+        {
+          totalUsers: usersCount?.count ?? 0,
+          totalVideos: videosCount?.count ?? 0,
+          totalCreators: creatorsCount?.count ?? 0,
+          totalAds: adsCount?.count ?? 0,
+        },
+        { headers: cors }
+      );
+    }
+
+    if (path === '/api/admin/users' && method === 'GET') {
+      const rows = await env.DB.prepare(
+        `SELECT id, full_name, email, mobile, role, status, avatar_tone, created_at
+         FROM users ORDER BY created_at DESC LIMIT 200`
+      ).all<Omit<DbUserRow, 'password_hash'>>();
+
+      return jsonResponse(
+        {
+          users: rows.results.map((r) => ({
+            id: r.id,
+            fullName: r.full_name,
+            email: r.email,
+            mobile: r.mobile,
+            role: r.role,
+            status: r.status,
+            avatarTone: r.avatar_tone,
+            joinedAt: r.created_at.slice(0, 10),
+          })),
+        },
+        { headers: cors }
+      );
+    }
+
+    const userStatusMatch = path.match(/^\/api\/admin\/users\/([^/]+)\/status$/);
+    if (userStatusMatch && method === 'PATCH') {
+      const targetId = decodeURIComponent(userStatusMatch[1]);
+      const body = await readJsonBody<{ status?: string }>(request);
+      const nextStatus = body?.status;
+      if (nextStatus !== 'active' && nextStatus !== 'suspended') {
+        return jsonResponse({ error: 'Invalid status value.' }, { status: 400, headers: cors });
+      }
+      if (targetId === user.id && nextStatus === 'suspended') {
+        return jsonResponse({ error: 'Cannot suspend your own admin account.' }, { status: 400, headers: cors });
+      }
+      await env.DB.prepare(
+        `UPDATE users SET status = ?, updated_at = datetime('now') WHERE id = ?`
+      )
+        .bind(nextStatus, targetId)
+        .run();
+      return jsonResponse({ ok: true, id: targetId, status: nextStatus }, { headers: cors });
+    }
+
+    if (path === '/api/admin/ads' && method === 'POST') {
+      const body = await readJsonBody<{
+        id?: string;
+        groupId?: string;
+        order?: number;
+        titleEn?: string;
+        titleBn?: string;
+        networkName?: string;
+        targetUrl?: string;
+        enabled?: boolean;
+        requiredAds?: number;
+        countdownSeconds?: number;
+        unlockDurationMinutes?: number;
+      }>(request);
+
+      const targetUrl = (body?.targetUrl ?? '').trim();
+      if (!isSafeHttpUrl(targetUrl)) {
+        return jsonResponse({ error: 'Only http:// and https:// URLs are allowed.' }, { status: 400, headers: cors });
+      }
+      const adId = body?.id || generateId('ad');
+      await env.DB.prepare(
+        `INSERT INTO advertisements (id, group_id, sort_order, title_en, title_bn, network_name, target_url, enabled, required_ads, countdown_seconds, unlock_duration_minutes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title_en = excluded.title_en,
+           title_bn = excluded.title_bn,
+           network_name = excluded.network_name,
+           target_url = excluded.target_url,
+           enabled = excluded.enabled,
+           required_ads = excluded.required_ads,
+           countdown_seconds = excluded.countdown_seconds,
+           unlock_duration_minutes = excluded.unlock_duration_minutes`
+      )
+        .bind(
+          adId,
+          body?.groupId ?? 'grp-standard',
+          Number(body?.order ?? 1),
+          (body?.titleEn ?? 'Sponsor Slot').trim(),
+          (body?.titleBn ?? body?.titleEn ?? 'স্পনসর স্লট').trim(),
+          (body?.networkName ?? 'Partner Network').trim(),
+          targetUrl,
+          body?.enabled === false ? 0 : 1,
+          Number(body?.requiredAds ?? 5),
+          Number(body?.countdownSeconds ?? 5),
+          Number(body?.unlockDurationMinutes ?? 60)
+        )
+        .run();
+
+      return jsonResponse({ ok: true, id: adId }, { status: 201, headers: cors });
+    }
+  }
+
+  return jsonResponse({ error: 'API route not found.' }, { status: 404, headers: cors });
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/')) {
+      return handleApiRequest(request, env);
+    }
+
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
+
+    return new Response('Static assets binding unavailable.', { status: 500 });
+  },
+};

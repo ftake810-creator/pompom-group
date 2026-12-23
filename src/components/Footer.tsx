@@ -57,7 +57,7 @@ export function Footer() {
 
         <div className="mt-10 flex flex-col items-start justify-between gap-3 border-t border-white/[0.07] pt-6 text-xs text-[#777777] sm:flex-row sm:items-center">
           <p>© {new Date().getFullYear()} POM POM GROUP. All rights reserved.</p>
-          <p>Auth Architecture: Existing DIGITAL HUB BD Integration Ready</p>
+          <p>Independent Auth: Cloudflare Workers + D1</p>
         </div>
       </div>
     </footer>

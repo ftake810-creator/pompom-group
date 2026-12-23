@@ -1,28 +1,71 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Clapperboard, Info, User } from 'lucide-react';
+import { AlertCircle, ShieldCheck } from 'lucide-react';
 import { LoginForm } from '../auth/LoginForm';
 import { RegisterForm } from '../auth/RegisterForm';
-import { useAuth, type PreviewableRole } from '../context/AuthContext';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { isValidEmail, isValidMobile } from '../utils/format';
 import type { UserRole } from '../types';
 
 export function AuthPage() {
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const { enterPreviewRole, isWorkerConfigured } = useAuth();
-  const { t } = useLanguage();
+  const { canClaimAdmin, setupAdmin, authLoading, clearAuthError } = useAuth();
+  const { lang, t } = useLanguage();
   const navigate = useNavigate();
 
+  // First-run admin claim form state (rendered ONLY when backend reports zero admins & unset secrets)
+  const [adminName, setAdminName] = useState('');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminMobile, setAdminMobile] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminConfirm, setAdminConfirm] = useState('');
+  const [adminError, setAdminError] = useState<string | null>(null);
+
   const handleAuthSuccess = (role: UserRole) => {
-    // Live backend-verified role determines destination after authentication.
     if (role === 'admin') navigate('/admin');
     else if (role === 'creator') navigate('/creator');
     else navigate('/dashboard');
   };
 
-  const handlePreview = (role: PreviewableRole) => {
-    enterPreviewRole(role);
-    navigate(role === 'creator' ? '/creator' : '/dashboard');
+  const handleFirstAdminSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminError(null);
+    clearAuthError();
+
+    if (adminName.trim().length < 2) {
+      setAdminError('Please enter your full name.');
+      return;
+    }
+    if (!isValidEmail(adminEmail)) {
+      setAdminError('Please enter a valid admin email address.');
+      return;
+    }
+    if (!isValidMobile(adminMobile)) {
+      setAdminError('Please enter a valid mobile number (10–15 digits).');
+      return;
+    }
+    if (adminPassword.length < 8) {
+      setAdminError('Admin password must be at least 8 characters long.');
+      return;
+    }
+    if (adminPassword !== adminConfirm) {
+      setAdminError('Passwords do not match.');
+      return;
+    }
+
+    const res = await setupAdmin({
+      fullName: adminName,
+      email: adminEmail,
+      mobile: adminMobile,
+      password: adminPassword,
+      confirmPassword: adminConfirm,
+    });
+    if (res.ok && res.role === 'admin') {
+      navigate('/admin');
+    } else {
+      setAdminError(res.error ?? 'Unable to initialize administrator account.');
+    }
   };
 
   return (
@@ -32,7 +75,9 @@ export function AuthPage() {
           {mode === 'login' ? t('auth.loginTitle') : t('auth.registerTitle')}
         </h1>
         <p className="mt-2 text-xs text-[#999999]">
-          Connects to the existing DIGITAL HUB BD Cloudflare Worker authentication system.
+          {lang === 'bn'
+            ? 'POM POM GROUP স্বাধীন ও নিরাপদ অ্যাকাউন্ট সিস্টেম (Cloudflare D1)।'
+            : 'Independent POM POM GROUP authentication powered by Cloudflare D1.'}
         </p>
       </div>
 
@@ -40,25 +85,31 @@ export function AuthPage() {
         <div className="mb-5 flex border-b border-white/10">
           <button
             type="button"
-            onClick={() => setMode('login')}
-            className={`flex-1 pb-3 text-sm font-semibold transition-colors border-b-2 ${
+            onClick={() => {
+              setMode('login');
+              clearAuthError();
+            }}
+            className={`flex-1 border-b-2 pb-3 text-sm font-semibold transition-colors ${
               mode === 'login'
                 ? 'border-[#ED073B] text-white'
                 : 'border-transparent text-[#888888] hover:text-white'
             }`}
           >
-            Login
+            {lang === 'bn' ? 'লগইন' : 'Login'}
           </button>
           <button
             type="button"
-            onClick={() => setMode('register')}
-            className={`flex-1 pb-3 text-sm font-semibold transition-colors border-b-2 ${
+            onClick={() => {
+              setMode('register');
+              clearAuthError();
+            }}
+            className={`flex-1 border-b-2 pb-3 text-sm font-semibold transition-colors ${
               mode === 'register'
                 ? 'border-[#ED073B] text-white'
                 : 'border-transparent text-[#888888] hover:text-white'
             }`}
           >
-            Register
+            {lang === 'bn' ? 'রেজিস্টার' : 'Register'}
           </button>
         </div>
 
@@ -69,36 +120,86 @@ export function AuthPage() {
         )}
       </div>
 
-      {/* Non-privileged UI preview switcher (Admin UI preview bypass removed for security) */}
-      {!isWorkerConfigured && (
-        <div className="rounded-2xl border border-white/[0.08] bg-[#15151D]/80 p-5">
-          <div className="flex items-start gap-2.5 text-xs leading-relaxed text-[#BBBBBB]">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#FF426B]" />
-            <p>
-              <strong className="text-white">Backend Auth Required for Admin:</strong> No Firebase or
-              Google OAuth is used. Administrator access is granted strictly after the existing
-              DIGITAL HUB BD Cloudflare Worker verifies the authorized account and database role on
-              the server. In preview mode, only non-privileged views can be explored:
-            </p>
+      {/* One-time First-Run Admin Claim — strictly hidden once secrets are set or an admin exists */}
+      {canClaimAdmin && (
+        <div className="rounded-2xl border border-[#ED073B]/40 bg-[#15151D] p-6 shadow-2xl">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#ED073B]/15 text-[#FF426B]">
+              <ShieldCheck className="h-5 w-5" />
+            </span>
+            <div>
+              <h2 className="text-base font-semibold text-white">
+                {lang === 'bn' ? 'প্রথমবার অ্যাডমিন অ্যাকাউন্ট তৈরি করুন' : 'Initial Administrator Setup'}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-[#BBBBBB]">
+                {lang === 'bn'
+                  ? 'এখনও কোনো অ্যাডমিন অ্যাকাউন্ট সেট করা হয়নি। এই ফর্মটি শুধুমাত্র একবার ব্যবহারযোগ্য এবং প্রথম অ্যাডমিন তৈরির পর স্থায়ীভাবে বন্ধ হয়ে যাবে।'
+                  : 'No administrator account is configured yet. This one-time setup locks permanently after the first admin is created, or when ADMIN_EMAIL / ADMIN_PASSWORD Worker secrets are set.'}
+              </p>
+            </div>
           </div>
-          <div className="mt-4 grid grid-cols-2 gap-2.5">
+
+          <form onSubmit={handleFirstAdminSetup} className="mt-5 space-y-3">
+            <input
+              type="text"
+              required
+              value={adminName}
+              onChange={(e) => setAdminName(e.target.value)}
+              placeholder="Administrator Full Name"
+              className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
+            />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <input
+                type="email"
+                required
+                value={adminEmail}
+                onChange={(e) => setAdminEmail(e.target.value)}
+                placeholder="admin@yourdomain.com"
+                className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
+              />
+              <input
+                type="tel"
+                required
+                value={adminMobile}
+                onChange={(e) => setAdminMobile(e.target.value)}
+                placeholder="+88017XXXXXXXX"
+                className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <input
+                type="password"
+                required
+                value={adminPassword}
+                onChange={(e) => setAdminPassword(e.target.value)}
+                placeholder="Password (min 8 chars)"
+                className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
+              />
+              <input
+                type="password"
+                required
+                value={adminConfirm}
+                onChange={(e) => setAdminConfirm(e.target.value)}
+                placeholder="Confirm password"
+                className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
+              />
+            </div>
+
+            {adminError && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-[#ED073B]/40 bg-[#ED073B]/10 p-3 text-xs text-[#FFD1DC]">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF426B]" />
+                <span>{adminError}</span>
+              </div>
+            )}
+
             <button
-              type="button"
-              onClick={() => handlePreview('user')}
-              className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-xs font-medium text-white transition-colors hover:border-[#ED073B]/60"
+              type="submit"
+              disabled={authLoading}
+              className="min-h-[44px] w-full rounded-xl border border-[#ED073B]/60 bg-[#ED073B]/20 px-4 text-sm font-semibold text-white transition-colors hover:bg-[#ED073B] disabled:opacity-60"
             >
-              <User className="h-3.5 w-3.5 text-[#FF426B]" />
-              User Preview
+              {authLoading ? 'Initializing...' : 'Create Administrator Account'}
             </button>
-            <button
-              type="button"
-              onClick={() => handlePreview('creator')}
-              className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-xs font-medium text-white transition-colors hover:border-[#ED073B]/60"
-            >
-              <Clapperboard className="h-3.5 w-3.5 text-[#FF426B]" />
-              Creator Preview
-            </button>
-          </div>
+          </form>
         </div>
       )}
     </div>

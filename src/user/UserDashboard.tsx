@@ -39,7 +39,7 @@ export function UserDashboard() {
   const initialTab = (searchParams.get('tab') as UserTab | null) ?? 'profile';
   const [activeTab, setActiveTab] = useState<UserTab>(initialTab);
 
-  const { user, logout, updateCurrentUser, enterPreviewRole } = useAuth();
+  const { user, logout, updateProfile } = useAuth();
   const { lang } = useLanguage();
   const {
     videos,
@@ -73,13 +73,6 @@ export function UserDashboard() {
           >
             Login / Register
           </Link>
-          <button
-            type="button"
-            onClick={() => enterPreviewRole('user')}
-            className="min-h-[42px] rounded-xl border border-white/15 px-5 py-2.5 text-sm font-medium text-white hover:bg-white/10"
-          >
-            Preview Dashboard
-          </button>
         </div>
       </div>
     );
@@ -113,10 +106,17 @@ export function UserDashboard() {
     { id: 'support', label: 'Help & Support', icon: HelpCircle },
   ];
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateCurrentUser({ fullName: displayName || user.fullName, mobile: mobileInput || user.mobile });
-    pushToast({ variant: 'success', title: 'Profile preferences updated (preview)' });
+    const res = await updateProfile({
+      fullName: displayName || user.fullName,
+      mobile: mobileInput || user.mobile,
+    });
+    if (res.ok) {
+      pushToast({ variant: 'success', title: 'Profile updated successfully' });
+    } else {
+      pushToast({ variant: 'error', title: res.error ?? 'Unable to save profile changes' });
+    }
   };
 
   return (
@@ -390,8 +390,8 @@ export function UserDashboard() {
             <div className="rounded-2xl border border-white/10 bg-[#15151D] p-6 space-y-3 text-sm text-[#CCCCCC]">
               <h2 className="text-lg font-semibold text-white">Help & Support</h2>
               <p>
-                For account recovery, creator verification, or payment disputes, use your existing
-                DIGITAL HUB BD support portal or submit a safety report via the Legal portal.
+                For account recovery, creator verification, or payment disputes, contact POM POM
+                GROUP support or submit a safety report via the Legal portal.
               </p>
               <Link
                 to="/legal/safety"

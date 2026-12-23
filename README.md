@@ -1,158 +1,140 @@
-# POM POM GROUP — Frontend Video & Creator Platform
+# POM POM GROUP — Independent Video & Creator Platform
 
-A responsive, bilingual (Bengali & English) video-sharing and creator platform built with **React**, **TypeScript**, **Vite**, **Tailwind CSS v4**, **React Router**, and **Lucide React**.
-
-Designed for **free public deployment on Cloudflare Pages** with clean backend separation ready to connect to your existing **DIGITAL HUB BD Cloudflare Worker**.
+A responsive, bilingual (Bengali & English) video-sharing and creator platform built with **React**, **TypeScript**, **Vite**, **Tailwind CSS v4**, **React Router**, and **Lucide React** — powered by an **independent Cloudflare Worker + Cloudflare D1** backend on the same origin (`/api/*`).
 
 ---
 
-## Features Preserved
+## Independent Architecture
 
-- **Public Video Platform**: Hero banner carousel, categories, Trending, Latest, Most Viewed, Featured Creators, Premium Videos, Creator Subscription promo banner, and search/sort browse page.
-- **Video Details & Custom Player**: HD badges, duration, views, likes, save later, share, permitted downloads, comments, related videos, report/copyright complaint modal, and protected locked overlays.
-- **Five-Advertisement Unlock Modal**: Configurable ad steps, countdown, progress indicators, safe URL validation (`http:`/`https:` only), and server-side verification integration points. Never marks ads completed solely from a browser timer.
-- **Authentication UI**: Email + Password login, Mobile + Password login, Registration form, and in-memory Bearer token session support designed for your existing DIGITAL HUB BD auth system.
-- **User Dashboard**: Profile, channels, watch history, saved videos, liked videos, comments, notifications, membership plans, premium access library, account settings, and help.
-- **Creator Studio**: Channel application, video upload with consent declaration, video management, audience analytics, comments, earnings, and monthly membership plans.
-- **Admin Dashboard (23 Sections)**: Overview, Users, Creators, Channels, Videos, Video Approval, Advertisement Management, Advertisement Groups, Advertisement Analytics, Categories, Premium Content, Membership Plans, Payments, Transactions, Reports, Comments Moderation, Notifications, Website Settings, Logo & Banners, Privacy Policy, Terms & Conditions, Age Verification, and Security Settings.
-- **Content Safety**: 18+ age confirmation gate, ownership/consent declaration requirements, copyright complaint portal, and zero explicit demo imagery.
+- **Zero external auth dependencies**: No Firebase, no Google OAuth, no OTP, no CAPTCHA, no email verification, and no connection to any other website's Worker or database.
+- **Same-origin hosting (`wrangler.jsonc`)**: Cloudflare Workers serves static frontend assets from `./dist` (`not_found_handling: "single-page-application"`) and routes `/api/*` first to `./worker/index.ts` (avoiding CORS and Cloudflare Error `100324`).
+- **Database**: Dedicated **Cloudflare D1** database (`migrations/0001_initial_schema.sql`) with 11 tables:
+  `users`, `sessions`, `creators`, `videos`, `subscriptions`, `advertisements`, `video_unlocks`, `comments`, `likes`, `saved_videos`, `watch_history`.
+- **Password hashing**: Pure Web Crypto **PBKDF2-SHA256** (100,000 iterations, 16-byte random salt per user, constant-time verification).
+- **Sessions**: Cryptographically random 32-byte opaque tokens sent via `HttpOnly; SameSite=Lax; Secure` (on HTTPS) cookies with **30-day persistence** across refreshes and browser reopens. Only SHA-256 token hashes are stored in D1.
+- **Admin access control**: Controlled via Worker secrets (`ADMIN_EMAIL` and `ADMIN_PASSWORD`). When secrets are unset and zero admins exist in D1, a **one-time** inline first-run administrator setup form appears on `/auth` and locks permanently after the first admin is created. Every `/api/admin/*` route enforces authenticated `role === 'admin'` on the server.
 
 ---
 
 ## Project Structure
 
 ```text
+├── migrations/
+│   └── 0001_initial_schema.sql   # Cloudflare D1 schema (11 tables + indexes)
+├── worker/
+│   ├── types.ts                  # Standalone D1 & Worker env interfaces
+│   ├── crypto.ts                 # Web Crypto PBKDF2-SHA256 & session token helpers
+│   └── index.ts                  # Same-origin /api/* router + static asset fallback
 ├── public/
-│   └── _headers                # Security & static asset caching headers for Cloudflare
-├── wrangler.jsonc              # Cloudflare Workers Static Assets SPA fallback config
+│   └── _headers                  # Security & caching headers (no _redirects loop!)
+├── tests/
+│   └── auth-worker.test.ts       # End-to-end auth, session & RBAC tests (bun:sqlite)
+├── wrangler.jsonc                # Workers Static Assets + D1 binding configuration
 ├── src/
-│   ├── admin/
-│   │   ├── AdminAdsAndSettings.tsx
-│   │   └── AdminDashboard.tsx
-│   ├── assets/images/          # Bundled neutral cinematic visual assets
-│   ├── auth/
-│   │   ├── LoginForm.tsx
-│   │   └── RegisterForm.tsx
-│   ├── components/
-│   │   ├── AgeGateModal.tsx
-│   │   ├── BrandMark.tsx
-│   │   ├── ConfirmDialog.tsx
-│   │   ├── Footer.tsx
-│   │   ├── Header.tsx
-│   │   ├── MediaFrame.tsx
-│   │   ├── MobileBottomNav.tsx
-│   │   ├── NotificationPanel.tsx
-│   │   ├── PaymentCard.tsx
-│   │   ├── Sidebar.tsx
-│   │   ├── Skeletons.tsx
-│   │   └── ToastContainer.tsx
-│   ├── context/
-│   │   ├── AuthContext.tsx
-│   │   ├── LanguageContext.tsx
-│   │   └── PlatformContext.tsx
-│   ├── creator/
-│   │   └── CreatorDashboard.tsx
-│   ├── layouts/
-│   │   └── MainLayout.tsx
-│   ├── pages/
-│   │   ├── AuthPage.tsx
-│   │   ├── CategoryPage.tsx
-│   │   ├── ChannelPage.tsx
-│   │   ├── HomePage.tsx
-│   │   ├── LegalPage.tsx
-│   │   ├── NotFoundPage.tsx
-│   │   ├── PurchasePage.tsx
-│   │   └── VideoDetailsPage.tsx
-│   ├── services/
-│   │   ├── apiClient.ts        # Fetch client, in-memory token, ad verification helper
-│   │   ├── apiConfig.ts        # Placeholder Cloudflare Worker endpoint configuration
-│   │   └── demoData.ts         # Isolated demo data for frontend preview mode
-│   ├── types/
-│   │   └── index.ts
-│   ├── user/
-│   │   └── UserDashboard.tsx
-│   ├── utils/
-│   │   └── format.ts           # Formatting, validation, and URL safety helpers
-│   ├── video/
-│   │   ├── AdUnlockModal.tsx
-│   │   ├── VideoCard.tsx
-│   │   └── VideoPlayer.tsx
-│   ├── App.tsx
-│   ├── index.css
-│   └── main.tsx
+│   ├── admin/                    # 23-section Admin Dashboard (guarded by AdminRouteGuard)
+│   ├── auth/                     # LoginForm, RegisterForm, AdminRouteGuard
+│   ├── components/               # Header, Sidebar, Footer, modals, notifications
+│   ├── context/                  # AuthContext (real /api/auth/*), Language, Platform
+│   ├── creator/                  # Creator Studio
+│   ├── pages/                    # Home, Category, Channel, VideoDetails, Auth, Purchase, Legal
+│   ├── services/                 # apiConfig.ts, apiClient.ts, demoData.ts (catalog only)
+│   ├── user/                     # User Dashboard (real PATCH /api/user/profile)
+│   └── video/                    # VideoPlayer, VideoCard, AdUnlockModal
 ├── .env.example
-├── .gitignore
-├── index.html
-├── metadata.json
 ├── package.json
-├── README.md
-├── tsconfig.json
+├── bun.lock
 └── vite.config.ts
 ```
 
 ---
 
-## Local Development
+## Cloudflare D1 Setup & Deployment Guide
 
+### 1. Install dependencies & build frontend
 ```bash
-npm install
-npm run dev
+bun install --frozen-lockfile
+bun run build
 ```
 
-To type-check and build for production:
-
+### 2. Create your dedicated D1 database
 ```bash
-npm run lint
-npm run build
-npm run preview
+npx wrangler login
+npx wrangler d1 create pom-pom-group-db
+```
+Copy the printed `database_id` into `wrangler.jsonc`:
+```jsonc
+"d1_databases": [
+  {
+    "binding": "DB",
+    "database_name": "pom-pom-group-db",
+    "database_id": "<PASTE_YOUR_REAL_DATABASE_ID>",
+    "migrations_dir": "migrations"
+  }
+]
+```
+
+### 3. Apply database migrations
+```bash
+# Local D1 (for `npx wrangler dev`)
+npx wrangler d1 migrations apply pom-pom-group-db --local
+
+# Remote production D1
+npx wrangler d1 migrations apply pom-pom-group-db --remote
+```
+
+### 4. Configure your independent Admin secrets (recommended)
+```bash
+npx wrangler secret put ADMIN_EMAIL
+npx wrangler secret put ADMIN_PASSWORD
+# Optional:
+npx wrangler secret put ADMIN_NAME
+npx wrangler secret put ADMIN_MOBILE
+```
+*(If you skip setting these secrets, visiting `/auth` on a fresh database reveals a one-time Initial Administrator Setup form that permanently locks after creating the first admin account.)*
+
+### 5. Run full-stack locally & deploy
+```bash
+# Local full-stack preview (frontend + /api/* Worker + local D1)
+npx wrangler dev
+
+# Deploy to Cloudflare Workers (Free tier)
+bun run build && npx wrangler deploy
 ```
 
 ---
 
-## Deploy Free on Cloudflare Pages
+## Verification & Auth Tests
 
-1. Push this repository to GitHub (confirm `.env` files, credentials, and private data are **not** committed — `.gitignore` already excludes `.env`, `.env.*`, `.dev.vars`, and `.wrangler/`).
-2. In the **Cloudflare Dashboard**, open **Workers & Pages → Create → Pages → Connect to Git**.
-3. Select your GitHub repository and configure the build:
-   - **Framework preset**: `Vite` (or `None`)
-   - **Build command**: `npm run build`
-   - **Build output directory**: `dist`
-4. *(Optional until backend is connected)* Under **Settings → Environment variables**, add:
-   - `VITE_API_BASE_URL` = `https://<your-existing-worker>.workers.dev`
-5. Click **Save and Deploy**.
+Run the real end-to-end backend auth test suite (uses an in-memory SQLite database initialized directly from `migrations/0001_initial_schema.sql`):
 
-React Router page refreshes and direct links (such as `/video/vid-1`, `/category/trending`, `/creator`, `/admin`) are automatically served by `public/_redirects` (`/* /index.html 200`).
+```bash
+bun test tests/auth-worker.test.ts
+```
 
----
-
-## API Configuration (DIGITAL HUB BD Cloudflare Worker)
-
-All backend endpoint paths live in `src/services/apiConfig.ts` and are **documented placeholders** until connected to your live Cloudflare Worker:
-
-| Area | Environment Variable | Config Path |
-| --- | --- | --- |
-| Worker Base URL | `VITE_API_BASE_URL` | `API_CONFIG.baseUrl` |
-| Auth (Email/Mobile/Register/Session) | — | `API_CONFIG.endpoints.auth.*` |
-| Videos & Signed Stream Tokens | — | `API_CONFIG.endpoints.videos.*` |
-| Five-Ad Server Verification | — | `API_CONFIG.endpoints.adUnlock.*` |
-| Creator Studio & Plans | — | `API_CONFIG.endpoints.creator.*` |
-| Payments & Entitlement | — | `API_CONFIG.endpoints.payments.*` |
-| Reports & Moderation | — | `API_CONFIG.endpoints.reports.*` |
-| Admin Management | — | `API_CONFIG.endpoints.admin.*` |
-
-### Important Security Rules
-
-- **No Firebase / No Google OAuth / No second database**: Reuse your existing DIGITAL HUB BD Cloudflare Worker and database.
-- **Admin Role Authorization**: The configured admin account (`ftake810@gmail.com`) is **never** authorized via frontend email matching. Every admin endpoint must verify the authenticated session and database role on the Worker.
-- **Ad Unlock Integrity**: Client timers never prove an ad view. Your Worker must verify each completed step and issue a server-validated 1-hour unlock session.
-- **Protected Media**: Private video URLs must never be placed in frontend code; serve short-lived signed URLs from `API_CONFIG.endpoints.videos.streamToken(id)`.
-- **Sessions**: Access tokens are stored only in JS memory (`src/services/apiClient.ts`), never in `localStorage` or `sessionStorage`. When using cookies cross-origin, configure `HttpOnly; Secure; SameSite=None` on the Worker and allow only your Cloudflare Pages origin in CORS.
+Covers:
+- First-run admin setup status & one-time claim lockout (`403` on repeat)
+- Registration validation (Full Name, Email, Mobile, Password, Confirm Password), PBKDF2 hashing, duplicate email/mobile rejection (`409`), hardcoded `role = 'user'`
+- Login with Email + Password and Mobile + Password (rejecting wrong passwords with `401`)
+- HTTP-only session cookie persistence (`GET /api/auth/session`)
+- Logout session revocation from D1
+- Strict RBAC (`403` for normal users on `/api/admin/*`, `200` for admin)
+- User profile updates (`PATCH /api/user/profile`) & library endpoints (like, save, watch history, comments)
+- `ADMIN_EMAIL` / `ADMIN_PASSWORD` Worker secret login & registration reservation
 
 ---
 
-## GitHub Pre-Upload Checklist
+## Cloudflare Free Tier Limits
 
-- [x] `.env.example` contains only empty/non-secret placeholders.
-- [x] `.gitignore` ignores `.env`, `.env.*`, `.dev.vars`, `node_modules/`, `dist/`, and `.wrangler/`.
-- [x] No hardcoded API keys, passwords, database credentials, or personal user data.
-- [x] Demo catalog data is isolated inside `src/services/demoData.ts`.
+- **Cloudflare Workers**: 100,000 requests/day, 10 ms CPU time per invocation on free plan (Web Crypto PBKDF2 runs natively on Cloudflare's runtime).
+- **Cloudflare D1**: 5 million row reads/day, 100,000 row writes/day, 5 GB total storage across databases (free tier).
+- **Workers Static Assets**: Unlimited static requests served from edge; only `/api/*` invokes the Worker script (`run_worker_first: ["/api/*"]`).
+
+---
+
+## GitHub & Security Checklist
+
+- [x] `public/_redirects` removed (no Error `100324` infinite loop); SPA fallback handled by `wrangler.jsonc`.
+- [x] `public/_headers` preserved for security and static asset caching.
+- [x] `.env.example` contains zero secrets; `.gitignore` excludes `.env*`, `.dev.vars`, `node_modules/`, `dist/`, `.wrangler/`.
+- [x] No client-side admin bypasses, mock logins, or hardcoded admin emails/passwords.
+- [x] `bun.lock` stays synchronized with `package.json`.

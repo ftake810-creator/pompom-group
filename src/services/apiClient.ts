@@ -1,23 +1,10 @@
 import { API_CONFIG } from './apiConfig';
 
-/**
- * In-memory session token storage.
- * Keeping tokens in JS memory (instead of localStorage/sessionStorage) reduces
- * exposure to cross-site scripting token extraction.
- */
-let inMemoryAccessToken: string | null = null;
-
-export function setAccessToken(token: string | null): void {
-  inMemoryAccessToken = token;
-}
-
-export function getAccessToken(): string | null {
-  return inMemoryAccessToken;
-}
-
 export class ApiUnavailableError extends Error {
   public readonly code = 'API_UNAVAILABLE';
-  constructor(message = 'Backend Cloudflare Worker endpoint is not configured yet.') {
+  constructor(
+    message = 'POM POM GROUP backend API is unreachable. Run with Cloudflare Workers (`npx wrangler dev`) and D1 migrations applied.'
+  ) {
     super(message);
     this.name = 'ApiUnavailableError';
   }
@@ -36,13 +23,11 @@ interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
 }
 
+/**
+ * Same-origin fetch wrapper using HTTP-only session cookies (`credentials: 'include'`).
+ * Never stores tokens or credentials in localStorage/sessionStorage.
+ */
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  if (!API_CONFIG.isConfigured) {
-    throw new ApiUnavailableError(
-      'Cloudflare Worker API base URL (VITE_API_BASE_URL) is not configured. Using clearly separated frontend preview mode.'
-    );
-  }
-
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), API_CONFIG.timeoutMs);
 
@@ -51,32 +36,52 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     headers.set('Content-Type', 'application/json');
   }
   headers.set('X-Requested-With', 'XMLHttpRequest');
-  if (inMemoryAccessToken) {
-    headers.set('Authorization', `Bearer ${inMemoryAccessToken}`);
-  }
 
   try {
-    const response = await fetch(`${API_CONFIG.baseUrl}${path}`, {
-      ...options,
-      headers,
-      credentials: 'include',
-      signal: controller.signal,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    });
+    let response: Response;
+    try {
+      response = await fetch(`${API_CONFIG.baseUrl}${path}`, {
+        ...options,
+        headers,
+        credentials: 'include',
+        signal: controller.signal,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      });
+    } catch {
+      throw new ApiUnavailableError(
+        'Unable to reach the POM POM GROUP API server. Ensure the Cloudflare Worker and D1 database are running.'
+      );
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    const isJson = contentType.includes('application/json');
 
     if (!response.ok) {
       let message = `Request failed with status ${response.status}`;
-      try {
-        const errPayload = (await response.json()) as { message?: string; error?: string };
-        message = errPayload.message || errPayload.error || message;
-      } catch {
-        // Fallback to status message
+      if (isJson) {
+        try {
+          const errPayload = (await response.json()) as { message?: string; error?: string };
+          message = errPayload.message || errPayload.error || message;
+        } catch {
+          // Keep status message
+        }
+      } else if (response.status === 404) {
+        throw new ApiUnavailableError(
+          'API route not found. Start the app with `npx wrangler dev` (or deploy with `wrangler deploy`) so `/api/*` connects to the D1 Worker.'
+        );
       }
       throw new ApiRequestError(message, response.status);
     }
 
     if (response.status === 204) {
       return undefined as T;
+    }
+
+    if (!isJson) {
+      // e.g., Vite static preview returning index.html for /api/* when Worker isn't running
+      throw new ApiUnavailableError(
+        'Backend Worker API is not active on this server. Run `npx wrangler dev` locally or deploy to Cloudflare Workers with D1.'
+      );
     }
 
     return (await response.json()) as T;
@@ -94,7 +99,7 @@ export interface AdVerificationResult {
 }
 
 /**
- * Calls the backend Worker endpoint to verify an advertisement step.
+ * Calls the backend Worker endpoint to verify an advertisement step against D1.
  * Never returns verified=true purely from a client-side timer.
  */
 export async function verifyAdStepOnServer(params: {
@@ -102,20 +107,11 @@ export async function verifyAdStepOnServer(params: {
   adId: string;
   stepOrder: number;
 }): Promise<AdVerificationResult> {
-  if (!API_CONFIG.isConfigured) {
-    return {
-      verified: false,
-      error:
-        'Verification service unavailable: Connect VITE_API_BASE_URL to the DIGITAL HUB BD Cloudflare Worker to verify completed ad views server-side.',
-    };
-  }
-
   try {
-    const result = await apiRequest<AdVerificationResult>(API_CONFIG.endpoints.adUnlock.verifyStep, {
+    return await apiRequest<AdVerificationResult>(API_CONFIG.endpoints.adUnlock.verifyStep, {
       method: 'POST',
       body: params,
     });
-    return result;
   } catch (err) {
     return {
       verified: false,

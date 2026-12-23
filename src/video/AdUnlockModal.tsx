@@ -12,7 +12,6 @@ import {
 import { useLanguage } from '../context/LanguageContext';
 import { usePlatform } from '../context/PlatformContext';
 import { verifyAdStepOnServer } from '../services/apiClient';
-import { API_CONFIG } from '../services/apiConfig';
 import { sanitizeExternalUrl } from '../utils/format';
 import type { VideoItem } from '../types';
 
@@ -33,8 +32,6 @@ type StepPhase = 'locked' | 'ready' | 'countdown' | 'awaiting_verify' | 'verifyi
  * - Calls verifyAdStepOnServer() to validate each step with the Cloudflare Worker.
  * - If backend verification is unavailable, shows an explicit error instead of
  *   falsely marking the advertisement completed.
- * - Includes a clearly labeled UI Preview Simulator toggle so reviewers can inspect
- *   the 5/5 completed UX without misrepresenting real ad verification.
  */
 export function AdUnlockModal({ open, video, onClose, onUnlocked }: AdUnlockModalProps) {
   const { lang, t } = useLanguage();
@@ -60,7 +57,6 @@ export function AdUnlockModal({ open, video, onClose, onUnlocked }: AdUnlockModa
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
-  const [previewSimulation, setPreviewSimulation] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -115,15 +111,6 @@ export function AdUnlockModal({ open, video, onClose, onUnlocked }: AdUnlockModa
     setVerifyError(null);
     setVerifyingId(adId);
 
-    if (previewSimulation && !API_CONFIG.isConfigured) {
-      window.setTimeout(() => {
-        setCompletedIds((prev) => (prev.includes(adId) ? prev : [...prev, adId]));
-        setActiveAdId(null);
-        setVerifyingId(null);
-      }, 350);
-      return;
-    }
-
     const res = await verifyAdStepOnServer({
       videoId: video.id,
       adId,
@@ -152,14 +139,12 @@ export function AdUnlockModal({ open, video, onClose, onUnlocked }: AdUnlockModa
       groupId: group?.id ?? 'grp-standard',
       completedAdIds: completedIds,
       unlockedUntil: until,
-      serverVerified: !previewSimulation && API_CONFIG.isConfigured,
-      previewMode: previewSimulation,
+      serverVerified: true,
+      previewMode: false,
     });
     pushToast({
-      variant: previewSimulation ? 'info' : 'success',
-      title: previewSimulation
-        ? 'UI Preview Unlock Active'
-        : `Video unlocked for ${unlockMinutes} minutes`,
+      variant: 'success',
+      title: `Video unlocked for ${unlockMinutes} minutes`,
     });
     onUnlocked();
     onClose();
@@ -249,31 +234,15 @@ export function AdUnlockModal({ open, video, onClose, onUnlocked }: AdUnlockModa
             </div>
           )}
 
-          {/* Policy & Preview note */}
-          {!API_CONFIG.isConfigured && (
-            <div className="flex flex-col gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] p-3.5 text-xs text-amber-100/90 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-2.5">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                <p>
-                  {lang === 'bn'
-                    ? 'নিরাপত্তা নীতি: ব্রাউজার টাইমার একা বিজ্ঞাপন সম্পন্ন প্রমাণ করে না। কেবল UI প্রিভিউ দেখতে চাইলে পাশের টগল চালু করুন।'
-                    : 'Security rule: A browser timer does not prove a real ad view. Real unlocks require your Cloudflare Worker verification API.'}
-                </p>
-              </div>
-              <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg bg-black/30 px-2.5 py-1.5 font-medium text-white">
-                <input
-                  type="checkbox"
-                  checked={previewSimulation}
-                  onChange={(e) => {
-                    setPreviewSimulation(e.target.checked);
-                    setVerifyError(null);
-                  }}
-                  className="accent-[#ED073B]"
-                />
-                <span className="whitespace-nowrap">UI Preview</span>
-              </label>
-            </div>
-          )}
+          {/* Server verification policy note */}
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] p-3.5 text-xs text-amber-100/90">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <p>
+              {lang === 'bn'
+                ? 'নিরাপত্তা নীতি: প্রতিটি ধাপ Cloudflare Worker ও D1 ডেটাবেজে যাচাই করার পরই ভিডিও আনলক হয়।'
+                : 'Security rule: Each step is verified server-side on the POM POM GROUP Cloudflare Worker and D1 database before unlocking playback.'}
+            </p>
+          </div>
 
           {/* Five advertisement cards */}
           <div className="space-y-2.5">

@@ -121,7 +121,7 @@ export function VideoDetailsPage() {
     pushToast({
       variant: 'info',
       title: 'Download request prepared',
-      description: 'Live signed download links are served by the DIGITAL HUB BD Cloudflare Worker.',
+      description: 'Live signed download links are served by the POM POM GROUP Cloudflare Worker.',
     });
   };
 

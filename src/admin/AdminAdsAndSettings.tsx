@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { BarChart3, Plus, Trash2 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { usePlatform } from '../context/PlatformContext';
 import { isSafeHttpUrl } from '../utils/format';
 import type { AdGroup, AdSlot } from '../types';
@@ -389,6 +390,7 @@ export function AdminAdAnalytics() {
 }
 
 export function AdminSettingsPanel({ mode }: { mode: string }) {
+  const { user } = useAuth();
   const { siteSettings, updateSiteSettings } = usePlatform();
 
   if (mode === 'branding') {
@@ -507,17 +509,18 @@ export function AdminSettingsPanel({ mode }: { mode: string }) {
       <div className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-6 text-sm text-[#CCCCCC]">
         <h2 className="text-lg font-semibold text-white">Security & Role Verification</h2>
         <div className="rounded-xl bg-[#0D0D14] p-4 space-y-2">
-          <p className="text-xs text-[#888888]">Configured DIGITAL HUB BD Admin Account</p>
-          <p className="font-mono text-sm text-white">{siteSettings.configuredAdminEmail}</p>
+          <p className="text-xs text-[#888888]">Authenticated POM POM GROUP Admin Session</p>
+          <p className="font-mono text-sm text-white">{user?.email ?? 'Server-verified session'}</p>
           <p className="text-xs text-amber-300">
             Important: Frontend email matching never grants admin permissions. The Cloudflare Worker
-            must validate the signed session and database role for every admin API request.
+            validates the HTTP-only session cookie and D1 database role for every admin API request.
           </p>
         </div>
         <ul className="space-y-2 text-xs text-[#BBBBBB]">
-          <li>• Auth tokens are held strictly in JS memory, never in localStorage.</li>
+          <li>• Sessions use HTTP-only cookies stored as SHA-256 hashes inside Cloudflare D1.</li>
+          <li>• Passwords are salted and hashed with PBKDF2-SHA256 (100,000 iterations).</li>
           <li>• Protected video URLs are never bundled inside public frontend responses.</li>
-          <li>• Ad unlock steps require backend verification endpoints before granting 1-hour access.</li>
+          <li>• Ad unlock steps require server-side verification against D1 cooldowns.</li>
           <li>• External ad URLs are validated strictly to allow only http/https schemes.</li>
         </ul>
       </div>

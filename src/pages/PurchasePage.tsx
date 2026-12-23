@@ -4,7 +4,6 @@ import { AlertTriangle, CheckCircle2, Crown, Lock, ShieldCheck } from 'lucide-re
 import { MediaFrame } from '../components/MediaFrame';
 import { useLanguage } from '../context/LanguageContext';
 import { usePlatform } from '../context/PlatformContext';
-import { API_CONFIG } from '../services/apiConfig';
 import { formatCurrencyBdt } from '../utils/format';
 
 export function PurchasePage() {
@@ -32,13 +31,9 @@ export function PurchasePage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!API_CONFIG.isConfigured) {
-      setStatusMessage(
-        'Payment verification unavailable: Connect VITE_API_BASE_URL to the existing DIGITAL HUB BD Cloudflare Worker. Paid access is never activated without server-verified payment.'
-      );
-      return;
-    }
-    setStatusMessage('Payment verification request sent to backend Worker endpoint.');
+    setStatusMessage(
+      'Payment verification requires server-side gateway confirmation on the POM POM GROUP Cloudflare Worker. Paid access is never activated without verified payment.'
+    );
   };
 
   return (
