@@ -101,6 +101,25 @@ npx wrangler dev
 bun run build && npx wrangler deploy
 ```
 
+### Troubleshooting Deployment HTTP 401 Unauthorized
+
+If the build succeeds (`vite build`) but deployment fails with **HTTP 401 Unauthorized**, Cloudflare rejected the deployment API authentication (or token permissions/scope):
+
+1. **Create a scoped Cloudflare API Token** (*My Profile → API Tokens → Create Token → Custom Token*):
+   - **Account → Workers Scripts → Edit**
+   - **Account → D1 → Edit** (required for the `DB` binding & migrations)
+   - **Account → Account Settings → Read**
+   - **Account Resources**: Include your target Cloudflare account
+   - *(Optional, custom domain only)* **Zone → Workers Routes → Edit**
+2. **Configure deployment secrets** (never commit them to GitHub):
+   - `CLOUDFLARE_API_TOKEN` — exact token value (no quotes, no leading/trailing spaces)
+   - `CLOUDFLARE_ACCOUNT_ID` — exact Account ID from the Cloudflare dashboard right sidebar
+   - If using Cloudflare **Workers Builds**, re-select/replace the **API token** under **Settings → Builds → Build configuration** (do not leave an expired or deleted token).
+   - Remove any conflicting `CLOUDFLARE_API_KEY` / `CLOUDFLARE_EMAIL` variables, or re-run `npx wrangler logout && npx wrangler login` locally.
+3. **Confirm Worker name & D1 database ID in `wrangler.jsonc`**:
+   - `"name"` must match your existing Cloudflare Worker (`pom-pom-group-frontend`).
+   - Replace `"REPLACE_WITH_YOUR_D1_DATABASE_ID"` with the real UUID returned by `npx wrangler d1 create pom-pom-group-db` before running `wrangler deploy`.
+
 ---
 
 ## Verification & Auth Tests

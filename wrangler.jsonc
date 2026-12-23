@@ -1,5 +1,5 @@
 {
-  "name": "pom-pom-group",
+  "name": "pom-pom-group-frontend",
   "main": "./worker/index.ts",
   "compatibility_date": "2026-12-22",
   "assets": {
