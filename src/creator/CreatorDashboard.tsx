@@ -130,7 +130,7 @@ export function CreatorDashboard() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-gradient-to-r from-[#240B14] to-[#15151D] p-6 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-gradient-to-r from-[#240B14] to-[#15151D] p-4 sm:flex-row sm:items-center sm:justify-between sm:p-6">
         <div>
           <p className="inline-flex items-center gap-2 text-xs font-semibold text-[#FF426B]">
             <Clapperboard className="h-4 w-4" />
@@ -205,7 +205,7 @@ export function CreatorDashboard() {
             </div>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.08] bg-[#15151D] p-6">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#15151D] p-4 sm:p-6">
             <h2 className="text-base font-semibold text-white">Weekly Audience Momentum (Demo)</h2>
             <div className="mt-6 flex h-48 items-end gap-3 sm:gap-6">
               {chartBars.map((val, idx) => (
@@ -227,7 +227,7 @@ export function CreatorDashboard() {
       {activeTab === 'create' && (
         <form
           onSubmit={handleCreateChannel}
-          className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-6"
+          className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-6"
         >
           <h2 className="text-lg font-semibold text-white">Apply for a Creator Channel</h2>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -292,7 +292,7 @@ export function CreatorDashboard() {
       {activeTab === 'upload' && (
         <form
           onSubmit={handleUpload}
-          className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-6"
+          className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-6"
         >
           <h2 className="text-lg font-semibold text-white">Submit New Video</h2>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

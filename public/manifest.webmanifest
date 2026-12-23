@@ -1,0 +1,47 @@
+{
+  "id": "/",
+  "name": "POM POM GROUP — Video & Creator Platform",
+  "short_name": "POM POM",
+  "description": "Watch trending, Bengali, music, entertainment, lifestyle, and creator videos on POM POM GROUP.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#08080C",
+  "background_color": "#08080C",
+  "categories": ["entertainment", "video"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Browse Videos",
+      "short_name": "Browse",
+      "url": "/browse",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Download App",
+      "short_name": "App",
+      "url": "/download",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

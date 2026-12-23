@@ -39,30 +39,30 @@ export function ChannelPage() {
           <div className="absolute inset-0 bg-gradient-to-t from-[#15151D] via-black/35 to-transparent" />
         </MediaFrame>
 
-        <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-4">
+        <div className="flex flex-col gap-5 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+          <div className="flex min-w-0 items-start gap-3.5 sm:items-center sm:gap-4">
             <span
-              className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br text-xl font-bold text-white ${channel.accentTone}`}
+              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br text-base font-bold text-white sm:h-16 sm:w-16 sm:text-xl ${channel.accentTone}`}
             >
               {channel.name.slice(0, 2).toUpperCase()}
             </span>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-2xl font-bold text-white">{channel.name}</h1>
-                {channel.verified && <ShieldCheck className="h-5 w-5 text-[#FF426B]" />}
+                <h1 className="truncate text-lg font-bold text-white sm:text-2xl">{channel.name}</h1>
+                {channel.verified && <ShieldCheck className="h-4 w-4 shrink-0 text-[#FF426B] sm:h-5 sm:w-5" />}
               </div>
               <p className="text-xs text-[#999999] tabular-nums">
                 {channel.handle} · {formatCompactNumber(channel.subscribers, lang)} {t('home.subscribers')} ·{' '}
                 {channelVideos.length} {t('home.videos')}
               </p>
-              <p className="mt-2 max-w-2xl text-sm text-[#CCCCCC]">{channel.description}</p>
+              <p className="mt-1.5 max-w-2xl text-xs text-[#CCCCCC] sm:mt-2 sm:text-sm">{channel.description}</p>
             </div>
           </div>
 
           <button
             type="button"
             onClick={() => toggleSubscribeChannel(channel.id)}
-            className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold transition-colors sm:w-auto ${
               isSubscribed
                 ? 'border border-white/15 bg-white/10 text-white'
                 : 'bg-gradient-to-r from-[#ED073B] to-[#FF426B] text-white crimson-glow-sm'

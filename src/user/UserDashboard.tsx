@@ -122,17 +122,17 @@ export function UserDashboard() {
   return (
     <div className="space-y-6">
       {/* Header + Stats */}
-      <div className="rounded-2xl border border-white/10 bg-[#15151D] p-6">
+      <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 items-center gap-3.5 sm:gap-4">
             <span
-              className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br text-xl font-bold text-white ${user.avatarTone}`}
+              className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br text-lg font-bold text-white sm:h-16 sm:w-16 sm:text-xl ${user.avatarTone}`}
             >
               {getInitials(user.fullName)}
             </span>
-            <div>
-              <h1 className="text-2xl font-bold text-white">{user.fullName}</h1>
-              <p className="text-xs text-[#999999]">
+            <div className="min-w-0">
+              <h1 className="truncate text-xl font-bold text-white sm:text-2xl">{user.fullName}</h1>
+              <p className="break-all text-xs text-[#999999]">
                 {user.email} · {user.mobile}
                 {!user.verifiedByBackend && ' · Preview Mode'}
               </p>
@@ -198,16 +198,16 @@ export function UserDashboard() {
         {/* Active Panel */}
         <div className="lg:col-span-9">
           {activeTab === 'profile' && (
-            <div className="rounded-2xl border border-white/10 bg-[#15151D] p-6 space-y-4">
+            <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-6 space-y-4">
               <h2 className="text-lg font-semibold text-white">Account Profile</h2>
               <div className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
                 <div className="rounded-xl bg-[#0D0D14] p-4">
                   <p className="text-xs text-[#888888]">Full Name</p>
-                  <p className="mt-1 font-medium text-white">{user.fullName}</p>
+                  <p className="mt-1 break-words font-medium text-white">{user.fullName}</p>
                 </div>
                 <div className="rounded-xl bg-[#0D0D14] p-4">
                   <p className="text-xs text-[#888888]">Email Address</p>
-                  <p className="mt-1 font-medium text-white">{user.email}</p>
+                  <p className="mt-1 break-all font-medium text-white">{user.email}</p>
                 </div>
                 <div className="rounded-xl bg-[#0D0D14] p-4">
                   <p className="text-xs text-[#888888]">Mobile Number</p>
@@ -224,8 +224,8 @@ export function UserDashboard() {
           )}
 
           {activeTab === 'channels' && (
-            <div className="rounded-2xl border border-white/10 bg-[#15151D] p-6 space-y-4">
-              <div className="flex items-center justify-between">
+            <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-lg font-semibold text-white">My & Subscribed Channels</h2>
                 <Link
                   to="/creator?tab=create"

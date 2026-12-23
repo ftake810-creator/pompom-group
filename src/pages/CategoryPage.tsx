@@ -70,8 +70,8 @@ export function CategoryPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex items-center">
+        <div className="grid w-full grid-cols-2 gap-2.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
+          <div className="relative col-span-2 flex items-center sm:w-56">
             <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[#888888]" />
             <input
               type="search"
@@ -81,14 +81,14 @@ export function CategoryPage() {
                 setSearchParams(e.target.value ? { q: e.target.value, sort: sortBy } : { sort: sortBy });
               }}
               placeholder={lang === 'bn' ? 'ফিল্টার...' : 'Filter videos...'}
-              className="h-10 w-56 rounded-xl border border-white/10 bg-[#15151D] pl-9 pr-3 text-sm text-white placeholder-[#777777] focus:border-[#ED073B]/70 focus:outline-none"
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#15151D] pl-9 pr-3 text-sm text-white placeholder-[#777777] focus:border-[#ED073B]/70 focus:outline-none"
             />
           </div>
 
           <select
             value={accessFilter}
             onChange={(e) => setAccessFilter(e.target.value as typeof accessFilter)}
-            className="h-10 rounded-xl border border-white/10 bg-[#15151D] px-3 text-xs font-medium text-white focus:border-[#ED073B]/70 focus:outline-none"
+            className="h-10 w-full rounded-xl border border-white/10 bg-[#15151D] px-3 text-xs font-medium text-white focus:border-[#ED073B]/70 focus:outline-none sm:w-auto"
           >
             <option value="all">{lang === 'bn' ? 'সকল অ্যাক্সেস' : 'All Access'}</option>
             <option value="free">{t('video.free')}</option>
@@ -99,7 +99,7 @@ export function CategoryPage() {
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
-            className="h-10 rounded-xl border border-white/10 bg-[#15151D] px-3 text-xs font-medium text-white focus:border-[#ED073B]/70 focus:outline-none"
+            className="h-10 w-full rounded-xl border border-white/10 bg-[#15151D] px-3 text-xs font-medium text-white focus:border-[#ED073B]/70 focus:outline-none sm:w-auto"
           >
             <option value="latest">{lang === 'bn' ? 'সর্বশেষ' : 'Latest'}</option>
             <option value="views">{lang === 'bn' ? 'সর্বাধিক ভিউ' : 'Most Viewed'}</option>

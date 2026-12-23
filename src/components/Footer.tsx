@@ -38,6 +38,7 @@ export function Footer() {
               <li><Link to="/creator" className="hover:text-white transition-colors">{lang === 'bn' ? 'ক্রিয়েটর স্টুডিও' : 'Creator Studio'}</Link></li>
               <li><Link to="/creator?tab=plans" className="hover:text-white transition-colors">{lang === 'bn' ? 'মেম্বারশিপ প্ল্যান' : 'Membership Plans'}</Link></li>
               <li><Link to="/dashboard" className="hover:text-white transition-colors">{lang === 'bn' ? 'ইউজার ড্যাশবোর্ড' : 'User Dashboard'}</Link></li>
+              <li><Link to="/download" className="hover:text-white transition-colors">{lang === 'bn' ? 'অ্যাপ ডাউনলোড' : 'Download App'}</Link></li>
               <li><Link to="/auth" className="hover:text-white transition-colors">{lang === 'bn' ? 'লগইন / রেজিস্টার' : 'Sign In / Register'}</Link></li>
             </ul>
           </div>

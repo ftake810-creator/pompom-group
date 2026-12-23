@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Crown,
   Lock,
   Maximize2,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
@@ -44,6 +45,7 @@ export function VideoPlayer({
   const [captionsOn, setCaptionsOn] = useState(true);
   const [quality, setQuality] = useState(video.qualityOptions[0] ?? '1080p HD');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const title = lang === 'bn' ? video.titleBn : video.titleEn;
@@ -63,12 +65,44 @@ export function VideoPlayer({
     return () => window.clearInterval(timer);
   }, [playing, isUnlocked]);
 
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    const el = containerRef.current;
+    if (isFullscreen) {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => undefined);
+      }
+      setIsFullscreen(false);
+      return;
+    }
+    if (el && el.requestFullscreen) {
+      try {
+        await el.requestFullscreen();
+        setIsFullscreen(true);
+        return;
+      } catch {
+        // Fallback to CSS fullscreen mode (e.g. iOS Safari or restricted iframe)
+      }
+    }
+    setIsFullscreen(true);
+  };
+
   const elapsedSec = Math.round((progress / 100) * video.durationSec);
 
   return (
     <div
+      ref={containerRef}
       className={`overflow-hidden rounded-2xl border border-white/10 bg-[#0D0D14] shadow-2xl ${
-        isFullscreen ? 'fixed inset-3 z-50 flex flex-col justify-center bg-black' : ''
+        isFullscreen ? 'fixed inset-0 z-[80] flex flex-col justify-center rounded-none border-0 bg-black p-2 sm:p-4' : ''
       }`}
     >
       <MediaFrame
@@ -101,16 +135,16 @@ export function VideoPlayer({
 
         {/* Locked Overlay */}
         {!isUnlocked ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/72 p-6 text-center backdrop-blur-[3px]">
-            <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#ED073B]/20 text-[#FF426B] ring-1 ring-[#ED073B]/40">
+          <div className="absolute inset-0 flex flex-col items-center justify-center overflow-y-auto bg-black/75 p-3.5 text-center backdrop-blur-[3px] sm:p-6">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#ED073B]/20 text-[#FF426B] ring-1 ring-[#ED073B]/40 sm:h-16 sm:w-16">
               {video.accessType === 'premium' ? (
-                <Crown className="h-8 w-8" />
+                <Crown className="h-5 w-5 sm:h-8 sm:w-8" />
               ) : (
-                <Lock className="h-8 w-8" />
+                <Lock className="h-5 w-5 sm:h-8 sm:w-8" />
               )}
             </span>
 
-            <h3 className="mt-4 max-w-md text-xl font-bold text-white md:text-2xl text-balance">
+            <h3 className="mt-2.5 max-w-md text-base font-bold text-white sm:mt-4 sm:text-xl md:text-2xl text-balance">
               {video.accessType === 'premium'
                 ? lang === 'bn'
                   ? 'প্রিমিয়াম কন্টেন্ট লক করা আছে'
@@ -118,7 +152,7 @@ export function VideoPlayer({
                 : t('video.unlockToWatch')}
             </h3>
 
-            <p className="mt-2 max-w-md text-sm text-[#CCCCCC]">
+            <p className="mt-1.5 line-clamp-2 max-w-md text-xs text-[#CCCCCC] sm:mt-2 sm:line-clamp-none sm:text-sm">
               {video.accessType === 'premium'
                 ? lang === 'bn'
                   ? 'এই এক্সক্লুসিভ ভিডিওটি দেখতে ভেরিফায়েড পেমেন্টের মাধ্যমে অ্যাক্সেস কিনুন। সুরক্ষিত স্ট্রিম URL পাবলিকভাবে প্রকাশ করা হয় না।'
@@ -128,12 +162,12 @@ export function VideoPlayer({
                   : 'Complete the 5-step sponsor link-visit sequence (1/5 to 5/5) to unlock playback. Steps are recorded as link-visit steps rather than verified third-party ad views.'}
             </p>
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2.5 sm:mt-6 sm:gap-3">
               {video.accessType === 'premium' ? (
                 <button
                   type="button"
                   onClick={onRequestPurchase}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#ED073B] to-[#FF426B] px-6 py-2.5 text-sm font-semibold text-white transition-transform hover:scale-[1.02] crimson-glow-sm"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#ED073B] to-[#FF426B] px-5 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.02] crimson-glow-sm sm:min-h-[44px] sm:px-6 sm:py-2.5 sm:text-sm"
                 >
                   <Crown className="h-4 w-4" />
                   {t('video.purchaseToWatch')} ({formatCurrencyBdt(video.priceBdt ?? 299, lang)})
@@ -142,7 +176,7 @@ export function VideoPlayer({
                 <button
                   type="button"
                   onClick={onRequestUnlock}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#ED073B] to-[#FF426B] px-6 py-2.5 text-sm font-semibold text-white transition-transform hover:scale-[1.02] crimson-glow-sm"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#ED073B] to-[#FF426B] px-5 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.02] crimson-glow-sm sm:min-h-[44px] sm:px-6 sm:py-2.5 sm:text-sm"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   {t('video.watchVideo')}
@@ -178,9 +212,9 @@ export function VideoPlayer({
             )}
 
             {/* Player controls bar */}
-            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pt-8 pb-3">
+            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-2.5 pt-8 pb-2.5 sm:px-4 sm:pb-3">
               {/* Timeline scrubber */}
-              <div className="mb-2.5 flex items-center gap-3">
+              <div className="mb-2 flex items-center gap-3 sm:mb-2.5">
                 <input
                   type="range"
                   min={0}
@@ -193,12 +227,12 @@ export function VideoPlayer({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 sm:gap-2">
+              <div className="flex items-center justify-between gap-1 sm:gap-2">
+                <div className="flex min-w-0 items-center gap-0.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={() => setPlaying((p) => !p)}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-white transition-colors hover:bg-white/15"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-white transition-colors hover:bg-white/15 sm:h-9 sm:w-9"
                     aria-label={playing ? 'Pause' : 'Play'}
                   >
                     {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
@@ -206,7 +240,7 @@ export function VideoPlayer({
                   <button
                     type="button"
                     onClick={() => setProgress(0)}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white"
+                    className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white min-[380px]:flex"
                     aria-label="Restart"
                   >
                     <RotateCcw className="h-4 w-4" />
@@ -214,21 +248,21 @@ export function VideoPlayer({
                   <button
                     type="button"
                     onClick={() => setMuted((m) => !m)}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white sm:h-9 sm:w-9"
                     aria-label={muted ? 'Unmute' : 'Mute'}
                   >
                     {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                   </button>
-                  <span className="ml-1 font-mono text-xs text-[#CCCCCC] tabular-nums">
+                  <span className="truncate pl-0.5 font-mono text-[11px] text-[#CCCCCC] tabular-nums sm:ml-1 sm:text-xs">
                     {formatDuration(elapsedSec)} / {formatDuration(video.durationSec)}
                   </span>
                 </div>
 
-                <div className="relative flex items-center gap-1">
+                <div className="relative flex shrink-0 items-center gap-0.5 sm:gap-1">
                   <button
                     type="button"
                     onClick={() => setCaptionsOn((c) => !c)}
-                    className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-white/15 ${
+                    className={`flex h-10 w-10 items-center justify-center rounded-lg transition-colors hover:bg-white/15 sm:h-9 sm:w-9 ${
                       captionsOn ? 'text-[#FF426B]' : 'text-[#CCCCCC]'
                     }`}
                     aria-label="Toggle captions"
@@ -238,18 +272,18 @@ export function VideoPlayer({
                   <button
                     type="button"
                     onClick={() => setSettingsOpen((s) => !s)}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white"
+                    className="flex h-10 w-10 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white sm:h-9 sm:w-9"
                     aria-label="Quality settings"
                   >
                     <Settings className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsFullscreen((f) => !f)}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white"
-                    aria-label="Toggle fullscreen"
+                    onClick={toggleFullscreen}
+                    className="flex h-10 w-10 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white sm:h-9 sm:w-9"
+                    aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
                   >
-                    <Maximize2 className="h-4 w-4" />
+                    {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
                   </button>
 
                   {settingsOpen && (

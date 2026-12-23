@@ -23,6 +23,7 @@ export interface UserProfile {
   verifiedByBackend: boolean;
   purchasedVideoIds: string[];
   subscribedChannelIds: string[];
+  canUpload?: boolean;
 }
 
 export interface CategoryItem {
@@ -61,6 +62,7 @@ export interface VideoItem {
   descriptionEn: string;
   descriptionBn: string;
   thumbnailUrl?: string;
+  bannerUrl?: string;
   fallbackGradient: string;
   durationSec: number;
   views: number;
@@ -208,11 +210,36 @@ export interface NotificationItem {
   linkTo?: string;
 }
 
+export interface SiteBanner {
+  id: string;
+  titleEn: string;
+  titleBn: string;
+  subtitleEn: string;
+  subtitleBn: string;
+  imageUrl: string;
+  linkTo: string;
+  active: boolean;
+  order: number;
+}
+
+export interface AppDownloadSettings {
+  appName: string;
+  version: string;
+  apkUrl: string;
+  apkSizeLabel: string;
+  minAndroidVersion: string;
+  releaseNotesEn: string;
+  releaseNotesBn: string;
+  comingSoon: boolean;
+  updatedAt: string;
+}
+
 export interface SiteSettings {
   siteName: string;
   taglineEn: string;
   taglineBn: string;
   logoText: string;
+  logoImageUrl?: string;
   heroTitleOverrideEn: string;
   heroTitleOverrideBn: string;
   primaryAccentHex: string;
@@ -221,6 +248,7 @@ export interface SiteSettings {
   requireConsentDeclaration: boolean;
   defaultUnlockMinutes: number;
   defaultAdCount: number;
+  randomAdsPerVideo?: number;
   defaultCountdownSeconds: number;
   maintenanceMode: boolean;
   showHeroSection: boolean;
@@ -234,6 +262,8 @@ export interface SiteSettings {
   privacyPolicyBn: string;
   termsEn: string;
   termsBn: string;
+  banners?: SiteBanner[];
+  appDownload?: AppDownloadSettings;
 }
 
 export interface ToastMessage {

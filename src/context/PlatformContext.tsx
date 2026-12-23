@@ -34,6 +34,7 @@ import type {
   MembershipPlan,
   NotificationItem,
   PaymentRecord,
+  SiteBanner,
   SiteSettings,
   ToastMessage,
   TransactionRecord,
@@ -95,12 +96,17 @@ interface PlatformContextValue {
 
   // Admin actions (UI preview mutations; require live Worker role verification in production)
   updateUserStatus: (userId: string, status: AccountStatus) => void;
+  toggleUserUploadPermission: (userId: string) => void;
   updateChannelStatus: (channelId: string, status: AccountStatus) => void;
   updateVideoStatus: (videoId: string, status: ContentStatus) => void;
+  updateVideo: (videoId: string, patch: Partial<VideoItem>) => void;
   deleteVideo: (videoId: string) => void;
   upsertAdSlot: (slot: AdSlot) => void;
   deleteAdSlot: (adId: string) => void;
+  recordAdVisit: (targetUrl: string) => void;
   upsertAdGroup: (group: AdGroup) => void;
+  upsertBanner: (banner: SiteBanner) => void;
+  deleteBanner: (bannerId: string) => void;
   upsertCategory: (cat: CategoryItem) => void;
   deleteCategory: (catId: string) => void;
   upsertPlan: (plan: MembershipPlan) => void;
@@ -117,6 +123,10 @@ const AGE_KEY = 'ppg_age_confirmed_v1';
 const UNLOCK_KEY = 'ppg_unlocked_videos_v1';
 const VIDEO_ADS_KEY = 'ppg_video_ads_v1';
 const UPLOADED_VIDEOS_KEY = 'ppg_uploaded_videos_v1';
+const VIDEO_EDITS_KEY = 'ppg_video_edits_v1';
+const SITE_SETTINGS_KEY = 'ppg_site_settings_v1';
+const ADS_LIST_KEY = 'ppg_ads_list_v1';
+const USERS_META_KEY = 'ppg_users_meta_v1';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -168,23 +178,49 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [videos, setVideos] = useState<VideoItem[]>(() => {
     const savedMap = normalizeVideoAdsMap(readJsonStorage<Record<string, string[]>>(VIDEO_ADS_KEY, {}));
     const savedUploads = readJsonStorage<VideoItem[]>(UPLOADED_VIDEOS_KEY, []);
+    const savedEdits = readJsonStorage<Record<string, Partial<VideoItem>>>(VIDEO_EDITS_KEY, {});
     const mergedUploads = Array.isArray(savedUploads) ? savedUploads : [];
     const seen = new Set(mergedUploads.map((v) => v.id));
-    const combined = [...mergedUploads, ...DEMO_VIDEOS.filter((v) => !seen.has(v.id))];
+    const combined = [...mergedUploads, ...DEMO_VIDEOS.filter((v) => !seen.has(v.id))].map((v) =>
+      savedEdits[v.id] ? { ...v, ...savedEdits[v.id] } : v
+    );
     return ensureVideosHaveAds(combined, savedMap);
   });
   const [categories, setCategories] = useState<CategoryItem[]>(DEMO_CATEGORIES);
   const [channels, setChannels] = useState<CreatorChannel[]>(DEMO_CREATORS);
-  const [users, setUsers] = useState<UserProfile[]>(DEMO_CATALOG_USERS);
+  const [users, setUsers] = useState<UserProfile[]>(() => {
+    const meta = readJsonStorage<Record<string, { status?: AccountStatus; canUpload?: boolean }>>(
+      USERS_META_KEY,
+      {}
+    );
+    return DEMO_CATALOG_USERS.map((u) => ({
+      ...u,
+      canUpload: meta[u.id]?.canUpload ?? u.canUpload ?? u.role !== 'user',
+      status: meta[u.id]?.status ?? u.status,
+    }));
+  });
   const [comments, setComments] = useState<VideoComment[]>(DEMO_COMMENTS);
-  const [ads, setAds] = useState<AdSlot[]>(DEMO_ADS);
+  const [ads, setAds] = useState<AdSlot[]>(() => {
+    const saved = readJsonStorage<AdSlot[] | null>(ADS_LIST_KEY, null);
+    return Array.isArray(saved) && saved.length > 0 ? saved : DEMO_ADS;
+  });
   const [adGroups, setAdGroups] = useState<AdGroup[]>(DEMO_AD_GROUPS);
   const [plans, setPlans] = useState<MembershipPlan[]>(DEMO_PLANS);
   const [payments, setPayments] = useState<PaymentRecord[]>(DEMO_PAYMENTS);
   const [transactions] = useState<TransactionRecord[]>(DEMO_TRANSACTIONS);
   const [reports, setReports] = useState<ContentReport[]>(DEMO_REPORTS);
   const [notifications, setNotifications] = useState<NotificationItem[]>(DEMO_NOTIFICATIONS);
-  const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEMO_SITE_SETTINGS);
+  const [siteSettings, setSiteSettings] = useState<SiteSettings>(() => {
+    const saved = readJsonStorage<Partial<SiteSettings>>(SITE_SETTINGS_KEY, {});
+    return {
+      ...DEMO_SITE_SETTINGS,
+      ...saved,
+      banners: Array.isArray(saved.banners) ? saved.banners : DEMO_SITE_SETTINGS.banners,
+      appDownload: saved.appDownload
+        ? { ...DEMO_SITE_SETTINGS.appDownload!, ...saved.appDownload }
+        : DEMO_SITE_SETTINGS.appDownload,
+    };
+  });
 
   const [likedVideoIds, setLikedVideoIds] = useState<string[]>(['vid-3']);
   const [savedVideoIds, setSavedVideoIds] = useState<string[]>(['vid-1', 'vid-5']);
@@ -430,9 +466,34 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const persistUserMeta = (userId: string, patch: { status?: AccountStatus; canUpload?: boolean }) => {
+    const meta = readJsonStorage<Record<string, { status?: AccountStatus; canUpload?: boolean }>>(
+      USERS_META_KEY,
+      {}
+    );
+    meta[userId] = { ...(meta[userId] ?? {}), ...patch };
+    writeJsonStorage(USERS_META_KEY, meta);
+  };
+
   const updateUserStatus = (userId: string, status: AccountStatus) => {
+    persistUserMeta(userId, { status });
     setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, status } : u)));
     pushToast({ variant: 'info', title: `User account marked as ${status}` });
+  };
+
+  const toggleUserUploadPermission = (userId: string) => {
+    setUsers((prev) =>
+      prev.map((u) => {
+        if (u.id !== userId) return u;
+        const nextAllowed = !(u.canUpload ?? u.role !== 'user');
+        persistUserMeta(userId, { canUpload: nextAllowed });
+        pushToast({
+          variant: 'info',
+          title: nextAllowed ? 'Upload permission enabled' : 'Upload permission paused',
+        });
+        return { ...u, canUpload: nextAllowed };
+      })
+    );
   };
 
   const updateChannelStatus = (channelId: string, status: AccountStatus) => {
@@ -442,12 +503,30 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     pushToast({ variant: 'success', title: `Channel status updated to ${status}` });
   };
 
+  const persistVideoEdit = (videoId: string, patch: Partial<VideoItem>) => {
+    const edits = readJsonStorage<Record<string, Partial<VideoItem>>>(VIDEO_EDITS_KEY, {});
+    edits[videoId] = { ...(edits[videoId] ?? {}), ...patch };
+    writeJsonStorage(VIDEO_EDITS_KEY, edits);
+  };
+
   const updateVideoStatus = (videoId: string, status: ContentStatus) => {
+    persistVideoEdit(videoId, { status });
     setVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, status } : v)));
     pushToast({ variant: 'success', title: `Video marked as ${status}` });
   };
 
+  const updateVideo = (videoId: string, patch: Partial<VideoItem>) => {
+    persistVideoEdit(videoId, patch);
+    setVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, ...patch } : v)));
+    pushToast({ variant: 'success', title: 'Video details updated' });
+  };
+
   const deleteVideo = (videoId: string) => {
+    const savedUploads = readJsonStorage<VideoItem[]>(UPLOADED_VIDEOS_KEY, []);
+    writeJsonStorage(
+      UPLOADED_VIDEOS_KEY,
+      (Array.isArray(savedUploads) ? savedUploads : []).filter((v) => v.id !== videoId)
+    );
     setVideos((prev) => prev.filter((v) => v.id !== videoId));
     pushToast({ variant: 'warning', title: 'Video removed from catalog' });
   };
@@ -455,14 +534,30 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const upsertAdSlot = (slot: AdSlot) => {
     setAds((prev) => {
       const exists = prev.some((a) => a.id === slot.id);
-      return exists ? prev.map((a) => (a.id === slot.id ? slot : a)) : [...prev, slot];
+      const next = exists ? prev.map((a) => (a.id === slot.id ? slot : a)) : [...prev, slot];
+      writeJsonStorage(ADS_LIST_KEY, next);
+      return next;
     });
     pushToast({ variant: 'success', title: 'Advertisement slot saved' });
   };
 
   const deleteAdSlot = (adId: string) => {
-    setAds((prev) => prev.filter((a) => a.id !== adId));
+    setAds((prev) => {
+      const next = prev.filter((a) => a.id !== adId);
+      writeJsonStorage(ADS_LIST_KEY, next);
+      return next;
+    });
     pushToast({ variant: 'warning', title: 'Advertisement slot deleted' });
+  };
+
+  const recordAdVisit = (targetUrl: string) => {
+    setAds((prev) => {
+      const next = prev.map((a) =>
+        a.targetUrl === targetUrl ? { ...a, impressions: a.impressions + 1 } : a
+      );
+      writeJsonStorage(ADS_LIST_KEY, next);
+      return next;
+    });
   };
 
   const upsertAdGroup = (group: AdGroup) => {
@@ -471,6 +566,31 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       return exists ? prev.map((g) => (g.id === group.id ? group : g)) : [...prev, group];
     });
     pushToast({ variant: 'success', title: 'Advertisement group saved' });
+  };
+
+  const upsertBanner = (banner: SiteBanner) => {
+    setSiteSettings((prev) => {
+      const list = prev.banners ?? [];
+      const exists = list.some((b) => b.id === banner.id);
+      const nextBanners = (exists
+        ? list.map((b) => (b.id === banner.id ? banner : b))
+        : [...list, banner]
+      ).sort((a, b) => a.order - b.order);
+      const next = { ...prev, banners: nextBanners };
+      writeJsonStorage(SITE_SETTINGS_KEY, next);
+      return next;
+    });
+    pushToast({ variant: 'success', title: 'Banner saved' });
+  };
+
+  const deleteBanner = (bannerId: string) => {
+    setSiteSettings((prev) => {
+      const nextBanners = (prev.banners ?? []).filter((b) => b.id !== bannerId);
+      const next = { ...prev, banners: nextBanners };
+      writeJsonStorage(SITE_SETTINGS_KEY, next);
+      return next;
+    });
+    pushToast({ variant: 'warning', title: 'Banner deleted' });
   };
 
   const upsertCategory = (cat: CategoryItem) => {
@@ -518,7 +638,17 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateSiteSettings = (patch: Partial<SiteSettings>) => {
-    setSiteSettings((prev) => ({ ...prev, ...patch }));
+    setSiteSettings((prev) => {
+      const next = {
+        ...prev,
+        ...patch,
+        appDownload: patch.appDownload
+          ? { ...(prev.appDownload ?? DEMO_SITE_SETTINGS.appDownload!), ...patch.appDownload }
+          : prev.appDownload,
+      };
+      writeJsonStorage(SITE_SETTINGS_KEY, next);
+      return next;
+    });
     pushToast({ variant: 'success', title: 'Website settings saved' });
   };
 
@@ -566,12 +696,17 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         createChannel,
         uploadVideo,
         updateUserStatus,
+        toggleUserUploadPermission,
         updateChannelStatus,
         updateVideoStatus,
+        updateVideo,
         deleteVideo,
         upsertAdSlot,
         deleteAdSlot,
+        recordAdVisit,
         upsertAdGroup,
+        upsertBanner,
+        deleteBanner,
         upsertCategory,
         deleteCategory,
         upsertPlan,

@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   Shield,
   ShieldCheck,
+  Smartphone,
   Users,
   X,
 } from 'lucide-react';
@@ -41,6 +42,7 @@ export function Sidebar({ desktopOpen, mobileOpen, onCloseMobile }: SidebarProps
     { to: '/dashboard?tab=history', label: t('nav.history'), icon: History },
     { to: '/dashboard', label: t('nav.dashboard'), icon: LayoutDashboard, end: true },
     { to: '/creator', label: t('nav.creatorStudio'), icon: Clapperboard },
+    { to: '/download', label: lang === 'bn' ? 'অ্যাপ ডাউনলোড' : 'Download App', icon: Smartphone },
     ...(isAdmin ? [{ to: '/admin', label: t('nav.admin'), icon: Shield }] : []),
   ];
 

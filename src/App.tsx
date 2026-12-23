@@ -15,6 +15,7 @@ import { ChannelPage } from './pages/ChannelPage';
 import { AuthPage } from './pages/AuthPage';
 import { PurchasePage } from './pages/PurchasePage';
 import { LegalPage } from './pages/LegalPage';
+import { AppDownloadPage } from './pages/AppDownloadPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { UserDashboard } from './user/UserDashboard';
 import { CreatorDashboard } from './creator/CreatorDashboard';
@@ -23,6 +24,7 @@ import { AdminRouteGuard } from './auth/AdminRouteGuard';
 import { AgeGateModal } from './components/AgeGateModal';
 import { ToastContainer } from './components/ToastContainer';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 export default function App() {
   return (
@@ -69,6 +71,7 @@ export default function App() {
                 <Route path="/dashboard" element={<UserDashboard />} />
                 <Route path="/creator" element={<CreatorDashboard />} />
                 <Route path="/legal/:section" element={<LegalPage />} />
+                <Route path="/download" element={<AppDownloadPage />} />
                 <Route path="*" element={<NotFoundPage />} />
               </Route>
             </Routes>
@@ -76,6 +79,7 @@ export default function App() {
             <AgeGateModal />
             <ToastContainer />
             <ConfirmDialog />
+            <OfflineIndicator />
           </BrowserRouter>
         </PlatformProvider>
       </AuthProvider>

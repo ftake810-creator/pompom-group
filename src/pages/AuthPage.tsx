@@ -81,7 +81,7 @@ export function AuthPage() {
         </p>
       </div>
 
-      <div className="rounded-2xl border border-white/10 bg-[#15151D] p-6 shadow-2xl">
+      <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-6 shadow-2xl">
         <div className="mb-5 flex border-b border-white/10">
           <button
             type="button"
@@ -122,7 +122,7 @@ export function AuthPage() {
 
       {/* One-time First-Run Admin Claim — strictly hidden once secrets are set or an admin exists */}
       {canClaimAdmin && (
-        <div className="rounded-2xl border border-[#ED073B]/40 bg-[#15151D] p-6 shadow-2xl">
+        <div className="rounded-2xl border border-[#ED073B]/40 bg-[#15151D] p-4 sm:p-6 shadow-2xl">
           <div className="flex items-start gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#ED073B]/15 text-[#FF426B]">
               <ShieldCheck className="h-5 w-5" />

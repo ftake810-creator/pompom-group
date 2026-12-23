@@ -49,7 +49,7 @@ export function AdUnlockModal({
 }: AdUnlockModalProps) {
   const { lang, t } = useLanguage();
   const { isAuthenticated } = useAuth();
-  const { setUnlockSession, pushToast } = usePlatform();
+  const { setUnlockSession, recordAdVisit, pushToast } = usePlatform();
 
   const resolvedUrls = useMemo(() => {
     if (assignedAdUrls && assignedAdUrls.length === ADS_PER_VIDEO) {
@@ -103,6 +103,7 @@ export function AdUnlockModal({
     }
     setStepNotice(null);
     markOpened(currentSlot.id);
+    recordAdVisit(currentSlot.targetUrl);
 
     // Explicit user gesture — try opening single tab safely without auto-opening multiple tabs.
     const openedWin = window.open(safeCurrentUrl, '_blank', 'noopener,noreferrer');
@@ -352,6 +353,7 @@ export function AdUnlockModal({
                     rel="noopener noreferrer"
                     onClick={() => {
                       markOpened(currentSlot.id);
+                      recordAdVisit(currentSlot.targetUrl);
                       setPopupBlockedId(null);
                     }}
                     className="inline-flex items-center gap-1.5 font-semibold text-[#FF426B] hover:underline break-all"

@@ -894,6 +894,7 @@ export const DEMO_SITE_SETTINGS: SiteSettings = {
   taglineEn: 'Premium Bengali & Global Creator Video Platform',
   taglineBn: 'প্রিমিয়াম বাংলা ও গ্লোবাল ক্রিয়েটর ভিডিও প্ল্যাটফর্ম',
   logoText: 'POM POM GROUP',
+  logoImageUrl: '',
   heroTitleOverrideEn: '',
   heroTitleOverrideBn: '',
   primaryAccentHex: '#ED073B',
@@ -902,6 +903,7 @@ export const DEMO_SITE_SETTINGS: SiteSettings = {
   requireConsentDeclaration: true,
   defaultUnlockMinutes: 60,
   defaultAdCount: 5,
+  randomAdsPerVideo: 5,
   defaultCountdownSeconds: 5,
   maintenanceMode: false,
   showHeroSection: true,
@@ -919,4 +921,41 @@ export const DEMO_SITE_SETTINGS: SiteSettings = {
     'Creators must confirm legal ownership and explicit participant consent for every upload. Content involving minors or non-consensual material is strictly prohibited and results in immediate removal and account suspension. Copyright holders may submit complaints directly from any video details page or the legal safety portal.',
   termsBn:
     'প্রতিটি ভিডিও আপলোডের জন্য ক্রিয়েটরকে মালিকানা ও সংশ্লিষ্ট সকলের সম্মতি নিশ্চিত করতে হবে। অপ্রাপ্তবয়স্ক বা সম্মতিবিহীন যেকোনো কন্টেন্ট সম্পূর্ণ নিষিদ্ধ এবং তাৎক্ষণিকভাবে অপসারণ করা হবে।',
+  banners: [
+    {
+      id: 'bnr-1',
+      titleEn: 'POM POM GROUP Mobile Experience',
+      titleBn: 'POM POM GROUP মোবাইল অভিজ্ঞতা',
+      subtitleEn: 'Watch HD creator videos smoothly on Android, iPhone, and tablets.',
+      subtitleBn: 'অ্যান্ড্রয়েড, আইফোন ও ট্যাবলেটে নির্বিঘ্নে এইচডি ভিডিও উপভোগ করুন।',
+      imageUrl: IMG_CONCERT,
+      linkTo: '/download',
+      active: true,
+      order: 1,
+    },
+    {
+      id: 'bnr-2',
+      titleEn: 'Explore Premium Creator Editions',
+      titleBn: 'প্রিমিয়াম ক্রিয়েটর এডিশন ঘুরে দেখুন',
+      subtitleEn: 'Masterclasses, live acoustic sessions, and exclusive Bengali originals.',
+      subtitleBn: 'মাস্টারক্লাস, লাইভ অ্যাকুস্টিক সেশন এবং এক্সক্লুসিভ বাংলা কন্টেন্ট।',
+      imageUrl: IMG_DHAKA,
+      linkTo: '/category/premium',
+      active: true,
+      order: 2,
+    },
+  ],
+  appDownload: {
+    appName: 'POM POM GROUP',
+    version: '1.0.0',
+    apkUrl: '',
+    apkSizeLabel: 'TBA',
+    minAndroidVersion: 'Android 8.0+',
+    releaseNotesEn:
+      'Official Android APK build is being prepared. You can install the fast Web App directly to your home screen today from Chrome or Safari.',
+    releaseNotesBn:
+      'অফিসিয়াল অ্যান্ড্রয়েড APK সংস্করণ প্রস্তুতির পথে রয়েছে। এখনই Chrome বা Safari থেকে সরাসরি আপনার হোম স্ক্রিনে দ্রুত Web App ইনস্টল করতে পারেন।',
+    comingSoon: true,
+    updatedAt: '2026-12-23',
+  },
 };

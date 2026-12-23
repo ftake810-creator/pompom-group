@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { BarChart3, Plus, Trash2 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { BarChart3, Plus, Shuffle, Smartphone, Trash2 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import { isSafeHttpUrl } from '../utils/format';
+import { ImagePickerField } from './AdminVideoAndBannerTools';
 import type { AdGroup, AdSlot } from '../types';
 
 export function AdminAdsManager() {
-  const { ads, adGroups, upsertAdSlot, deleteAdSlot, requestConfirm, pushToast } = usePlatform();
+  const { ads, adGroups, siteSettings, updateSiteSettings, upsertAdSlot, deleteAdSlot, requestConfirm, pushToast } =
+    usePlatform();
   const [titleEn, setTitleEn] = useState('');
   const [titleBn, setTitleBn] = useState('');
   const [networkName, setNetworkName] = useState('Configured Network');
@@ -110,13 +111,93 @@ export function AdminAdsManager() {
         </p>
       </form>
 
-      <div className="overflow-x-auto rounded-2xl border border-white/10 bg-[#15151D]">
+      {/* Random Selection Configuration */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-[#ED073B]/30 bg-[#1A1319] p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#ED073B]/20 text-[#FF426B]">
+            <Shuffle className="h-5 w-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-white">Random Ad Selection Per Video</h3>
+            <p className="text-xs text-[#CCCCCC]">
+              Selects unique active links randomly from the {ads.filter((a) => a.enabled).length} enabled URLs for each video.
+            </p>
+          </div>
+        </div>
+        <label className="flex shrink-0 items-center gap-2 text-xs text-[#CCCCCC]">
+          <span>Links / Video:</span>
+          <input
+            type="number"
+            min={1}
+            max={Math.max(1, ads.length)}
+            value={siteSettings.randomAdsPerVideo ?? 5}
+            onChange={(e) =>
+              updateSiteSettings({
+                randomAdsPerVideo: Math.max(1, Math.min(ads.length || 5, Number(e.target.value))),
+              })
+            }
+            className="h-9 w-16 rounded-lg border border-white/15 bg-[#0D0D14] px-2 text-center font-mono text-white tabular-nums"
+          />
+        </label>
+      </div>
+
+      {/* Mobile Cards View */}
+      <div className="space-y-3 md:hidden">
+        {ads.map((ad) => (
+          <div key={ad.id} className="space-y-3 rounded-2xl border border-white/10 bg-[#15151D] p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-mono text-[11px] text-[#FF426B]">#{ad.order} · {ad.impressions} clicks</p>
+                <p className="truncate text-sm font-semibold text-white">{ad.titleEn}</p>
+                <p className="truncate text-xs text-[#888888]">{ad.networkName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => upsertAdSlot({ ...ad, enabled: !ad.enabled })}
+                className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                  ad.enabled ? 'bg-emerald-500/15 text-emerald-400' : 'bg-white/5 text-[#888888]'
+                }`}
+              >
+                {ad.enabled ? 'Enabled' : 'Disabled'}
+              </button>
+            </div>
+            <input
+              type="url"
+              value={ad.targetUrl}
+              onChange={(e) => upsertAdSlot({ ...ad, targetUrl: e.target.value })}
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-xs text-[#DDDDDD]"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() =>
+                  requestConfirm({
+                    title: 'Delete Advertisement Slot',
+                    description: `Remove "${ad.titleEn}" from its unlock group?`,
+                    destructive: true,
+                    confirmLabel: 'Delete',
+                    onConfirm: () => deleteAdSlot(ad.id),
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-[#ED073B]/15 px-3 py-1.5 text-xs font-medium text-[#FF426B]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Remove
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Desktop Table View */}
+      <div className="hidden overflow-x-auto rounded-2xl border border-white/10 bg-[#15151D] md:block">
         <table className="w-full min-w-[760px] text-left text-sm">
           <thead className="border-b border-white/10 text-xs text-[#999999]">
             <tr>
               <th className="px-4 py-3 font-medium">Order</th>
               <th className="px-4 py-3 font-medium">Title & Network</th>
               <th className="px-4 py-3 font-medium">Target URL</th>
+              <th className="px-4 py-3 font-medium text-right">Clicks</th>
               <th className="px-4 py-3 font-medium">Status</th>
               <th className="px-4 py-3 font-medium text-right">Actions</th>
             </tr>
@@ -138,6 +219,9 @@ export function AdminAdsManager() {
                     onChange={(e) => upsertAdSlot({ ...ad, targetUrl: e.target.value })}
                     className="h-9 w-full max-w-xs rounded-lg border border-white/10 bg-[#0D0D14] px-2.5 text-xs text-[#DDDDDD] focus:border-[#ED073B]/70 focus:outline-none"
                   />
+                </td>
+                <td className="px-4 py-3 text-right font-mono text-xs text-[#CCCCCC] tabular-nums">
+                  {ad.impressions}
                 </td>
                 <td className="px-4 py-3">
                   <button
@@ -390,12 +474,11 @@ export function AdminAdAnalytics() {
 }
 
 export function AdminSettingsPanel({ mode }: { mode: string }) {
-  const { user } = useAuth();
   const { siteSettings, updateSiteSettings } = usePlatform();
 
   if (mode === 'branding') {
     return (
-      <div className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-6">
+      <div className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-5 sm:p-6">
         <h2 className="text-lg font-semibold text-white">Logo & Banner Settings</h2>
         <label className="block space-y-1.5 text-xs text-[#CCCCCC]">
           <span>Website Logo Text</span>
@@ -406,6 +489,11 @@ export function AdminSettingsPanel({ mode }: { mode: string }) {
             className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white"
           />
         </label>
+        <ImagePickerField
+          label="Website Logo Image (optional)"
+          value={siteSettings.logoImageUrl ?? ''}
+          onChange={(next) => updateSiteSettings({ logoImageUrl: next })}
+        />
         <label className="block space-y-1.5 text-xs text-[#CCCCCC]">
           <span>Hero Banner Headline Override (English)</span>
           <input
@@ -506,14 +594,14 @@ export function AdminSettingsPanel({ mode }: { mode: string }) {
 
   if (mode === 'security') {
     return (
-      <div className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-6 text-sm text-[#CCCCCC]">
+      <div className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-5 text-sm text-[#CCCCCC] sm:p-6">
         <h2 className="text-lg font-semibold text-white">Security & Role Verification</h2>
         <div className="rounded-xl bg-[#0D0D14] p-4 space-y-2">
-          <p className="text-xs text-[#888888]">Authenticated POM POM GROUP Admin Session</p>
-          <p className="font-mono text-sm text-white">{user?.email ?? 'Server-verified session'}</p>
+          <p className="text-xs text-[#888888]">Admin Access Status</p>
+          <p className="font-mono text-sm text-emerald-400">Protected Server-Verified Session</p>
           <p className="text-xs text-amber-300">
-            Important: Frontend email matching never grants admin permissions. The Cloudflare Worker
-            validates the HTTP-only session cookie and D1 database role for every admin API request.
+            Authorized administrator credentials are stored strictly as a server-side secret and
+            never exposed in frontend code or UI responses.
           </p>
         </div>
         <ul className="space-y-2 text-xs text-[#BBBBBB]">
@@ -527,7 +615,7 @@ export function AdminSettingsPanel({ mode }: { mode: string }) {
     );
   }
 
-  // Website Settings (homepage section visibility toggles)
+  // Website Settings (Brand Identity, Homepage Toggles, and Mobile App Download APK Info)
   const toggles: { key: keyof typeof siteSettings; label: string }[] = [
     { key: 'showHeroSection', label: 'Show Hero Banner Carousel' },
     { key: 'showTrendingSection', label: 'Show Trending Videos Section' },
@@ -538,23 +626,170 @@ export function AdminSettingsPanel({ mode }: { mode: string }) {
     { key: 'showPromoBanner', label: 'Show Creator Subscription Promo Banner' },
   ];
 
+  const app = siteSettings.appDownload ?? {
+    appName: siteSettings.siteName,
+    version: '1.0.0',
+    apkUrl: '',
+    apkSizeLabel: 'TBA',
+    minAndroidVersion: 'Android 8.0+',
+    releaseNotesEn: '',
+    releaseNotesBn: '',
+    comingSoon: true,
+    updatedAt: '2026-12-23',
+  };
+
   return (
-    <div className="max-w-2xl space-y-3 rounded-2xl border border-white/10 bg-[#15151D] p-6">
-      <h2 className="text-lg font-semibold text-white">Homepage Sections & Website Settings</h2>
-      {toggles.map((item) => (
-        <label
-          key={item.key}
-          className="flex cursor-pointer items-center justify-between rounded-xl bg-[#0D0D14] px-4 py-3 text-sm text-white"
-        >
-          <span>{item.label}</span>
+    <div className="max-w-3xl space-y-6">
+      {/* Brand Identity */}
+      <div className="space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-5 sm:p-6">
+        <h2 className="text-lg font-semibold text-white">Website Name & Logo</h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="block space-y-1 text-xs text-[#CCCCCC]">
+            <span>Website Name</span>
+            <input
+              type="text"
+              value={siteSettings.siteName}
+              onChange={(e) => updateSiteSettings({ siteName: e.target.value })}
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
+            />
+          </label>
+          <label className="block space-y-1 text-xs text-[#CCCCCC]">
+            <span>Header Logo Text</span>
+            <input
+              type="text"
+              value={siteSettings.logoText}
+              onChange={(e) => updateSiteSettings({ logoText: e.target.value })}
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
+            />
+          </label>
+        </div>
+        <ImagePickerField
+          label="Website Logo Image (optional PNG/JPG/WebP)"
+          value={siteSettings.logoImageUrl ?? ''}
+          onChange={(next) => updateSiteSettings({ logoImageUrl: next })}
+        />
+      </div>
+
+      {/* App Download APK Info */}
+      <div className="space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-5 sm:p-6">
+        <div className="flex items-center gap-2">
+          <Smartphone className="h-5 w-5 text-[#FF426B]" />
+          <h2 className="text-lg font-semibold text-white">Mobile App & APK Download Settings</h2>
+        </div>
+
+        <label className="flex cursor-pointer items-center justify-between rounded-xl bg-[#0D0D14] px-4 py-3 text-sm text-white">
+          <span>Show "Coming Soon" instead of APK download link</span>
           <input
             type="checkbox"
-            checked={Boolean(siteSettings[item.key])}
-            onChange={(e) => updateSiteSettings({ [item.key]: e.target.checked })}
+            checked={app.comingSoon}
+            onChange={(e) =>
+              updateSiteSettings({
+                appDownload: { ...app, comingSoon: e.target.checked, updatedAt: new Date().toISOString().slice(0, 10) },
+              })
+            }
             className="h-4 w-4 accent-[#ED073B]"
           />
         </label>
-      ))}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="space-y-1 text-xs text-[#CCCCCC]">
+            <span>App Name</span>
+            <input
+              type="text"
+              value={app.appName}
+              onChange={(e) => updateSiteSettings({ appDownload: { ...app, appName: e.target.value } })}
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
+            />
+          </label>
+          <label className="space-y-1 text-xs text-[#CCCCCC]">
+            <span>Version (e.g. 1.0.0)</span>
+            <input
+              type="text"
+              value={app.version}
+              onChange={(e) => updateSiteSettings({ appDownload: { ...app, version: e.target.value } })}
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
+            />
+          </label>
+          <label className="space-y-1 text-xs text-[#CCCCCC]">
+            <span>APK File Size (e.g. 18 MB)</span>
+            <input
+              type="text"
+              value={app.apkSizeLabel}
+              onChange={(e) => updateSiteSettings({ appDownload: { ...app, apkSizeLabel: e.target.value } })}
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
+            />
+          </label>
+          <label className="space-y-1 text-xs text-[#CCCCCC]">
+            <span>Min Android Version</span>
+            <input
+              type="text"
+              value={app.minAndroidVersion}
+              onChange={(e) =>
+                updateSiteSettings({ appDownload: { ...app, minAndroidVersion: e.target.value } })
+              }
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
+            />
+          </label>
+        </div>
+
+        <label className="block space-y-1 text-xs text-[#CCCCCC]">
+          <span>Android APK Download URL (https://...)</span>
+          <input
+            type="url"
+            placeholder="https://example.com/pom-pom-group.apk"
+            value={app.apkUrl}
+            onChange={(e) =>
+              updateSiteSettings({
+                appDownload: { ...app, apkUrl: e.target.value, updatedAt: new Date().toISOString().slice(0, 10) },
+              })
+            }
+            className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white placeholder-[#666666]"
+          />
+        </label>
+
+        <label className="block space-y-1 text-xs text-[#CCCCCC]">
+          <span>Release Notes (English)</span>
+          <textarea
+            rows={2}
+            value={app.releaseNotesEn}
+            onChange={(e) =>
+              updateSiteSettings({ appDownload: { ...app, releaseNotesEn: e.target.value } })
+            }
+            className="w-full rounded-xl border border-white/10 bg-[#0D0D14] p-3 text-xs text-white"
+          />
+        </label>
+
+        <label className="block space-y-1 text-xs text-[#CCCCCC]">
+          <span>Release Notes (Bengali)</span>
+          <textarea
+            rows={2}
+            value={app.releaseNotesBn}
+            onChange={(e) =>
+              updateSiteSettings({ appDownload: { ...app, releaseNotesBn: e.target.value } })
+            }
+            className="w-full rounded-xl border border-white/10 bg-[#0D0D14] p-3 text-xs text-white"
+          />
+        </label>
+      </div>
+
+      {/* Homepage Section Toggles */}
+      <div className="space-y-3 rounded-2xl border border-white/10 bg-[#15151D] p-5 sm:p-6">
+        <h2 className="text-lg font-semibold text-white">Homepage Sections</h2>
+        {toggles.map((item) => (
+          <label
+            key={item.key}
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl bg-[#0D0D14] px-4 py-3 text-sm text-white"
+          >
+            <span className="min-w-0">{item.label}</span>
+            <input
+              type="checkbox"
+              checked={Boolean(siteSettings[item.key])}
+              onChange={(e) => updateSiteSettings({ [item.key]: e.target.checked })}
+              className="h-4 w-4 shrink-0 accent-[#ED073B]"
+            />
+          </label>
+        ))}
+      </div>
     </div>
   );
 }

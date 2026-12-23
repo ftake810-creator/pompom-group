@@ -38,17 +38,17 @@ export function PurchasePage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      <div className="flex items-center justify-between border-b border-white/10 pb-5">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-5">
+        <div className="min-w-0">
           <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FF426B]">
             <Crown className="h-4 w-4" />
             {lang === 'bn' ? 'সুরক্ষিত চেকআউট' : 'Protected Checkout'}
           </p>
-          <h1 className="mt-1 text-2xl font-bold text-white sm:text-3xl">
+          <h1 className="mt-1 text-xl font-bold text-white sm:text-3xl">
             {lang === 'bn' ? 'প্রিমিয়াম অ্যাক্সেস ক্রয়' : 'Purchase Premium Access'}
           </h1>
         </div>
-        <Link to="/" className="text-xs font-medium text-[#999999] hover:text-white">
+        <Link to="/" className="shrink-0 text-xs font-medium text-[#999999] hover:text-white">
           ← {lang === 'bn' ? 'ফিরে যান' : 'Back'}
         </Link>
       </div>

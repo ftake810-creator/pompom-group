@@ -258,7 +258,7 @@ export function VideoDetailsPage() {
             )}
           </div>
 
-          <h1 className="text-2xl font-bold leading-snug text-white sm:text-3xl text-balance">
+          <h1 className="text-xl font-bold leading-snug text-white sm:text-2xl lg:text-3xl text-balance">
             {title}
           </h1>
 
@@ -339,7 +339,7 @@ export function VideoDetailsPage() {
                 </div>
               </Link>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 {video.accessType !== 'premium' && !isUnlocked && (
                   <button
                     type="button"
