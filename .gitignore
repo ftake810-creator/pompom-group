@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+Thumbs.db
+*.log
+.wrangler/
+.dev.vars
+.vscode/
+.idea/
+.env
+.env.*
+!.env.example

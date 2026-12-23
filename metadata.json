@@ -1,0 +1,6 @@
+{
+  "name": "POM POM GROUP",
+  "description": "A modern bilingual (Bengali & English) video-sharing and creator platform featuring protected video unlock workflows, creator studio, premium content, and full admin moderation suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
