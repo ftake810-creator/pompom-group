@@ -1,257 +1,371 @@
-import { useState } from 'react';
-import { BarChart3, Plus, Shuffle, Smartphone, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  Eye,
+  Film,
+  Lock,
+  RefreshCw,
+  Save,
+  Search,
+  ShieldCheck,
+  Smartphone,
+  X,
+} from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
-import { isSafeHttpUrl } from '../utils/format';
-import { ImagePickerField } from './AdminVideoAndBannerTools';
-import type { AdGroup, AdSlot } from '../types';
+import { adminApi, type AdminAdsSummary, type AdminUserRow } from '../services/adminApi';
+import { DeviceImageUploader } from './AdminVideoAndBannerTools';
 
-export function AdminAdsManager() {
-  const { ads, adGroups, siteSettings, updateSiteSettings, upsertAdSlot, deleteAdSlot, requestConfirm, pushToast } =
-    usePlatform();
-  const [titleEn, setTitleEn] = useState('');
-  const [titleBn, setTitleBn] = useState('');
-  const [networkName, setNetworkName] = useState('Configured Network');
-  const [targetUrl, setTargetUrl] = useState('');
-  const [groupId, setGroupId] = useState(adGroups[0]?.id ?? 'grp-standard');
+/**
+ * STRICTLY READ-ONLY Advertisement Settings Page.
+ * The 11 platform advertisement URLs are locked on the backend and
+ * never displayed as raw editable URLs or modifiable through the Admin Panel.
+ */
+export function AdminAdsReadOnlyPage() {
+  const [summary, setSummary] = useState<AdminAdsSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const handleAdd = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isSafeHttpUrl(targetUrl)) {
-      pushToast({
-        variant: 'error',
-        title: 'Invalid advertisement URL',
-        description: 'Only https:// or http:// URLs are allowed.',
-      });
-      return;
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await adminApi.getAdsSummary();
+      setSummary(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load advertisement statistics.');
+    } finally {
+      setLoading(false);
     }
-    const nextOrder = ads.filter((a) => a.groupId === groupId).length + 1;
-    const slot: AdSlot = {
-      id: `ad-${Date.now()}`,
-      groupId,
-      order: nextOrder,
-      titleEn: titleEn.trim() || `Sponsor Slot ${nextOrder}`,
-      titleBn: titleBn.trim() || titleEn.trim() || `স্পনসর স্লট ${nextOrder}`,
-      networkName: networkName.trim() || 'Partner Network',
-      targetUrl: targetUrl.trim(),
-      enabled: true,
-      impressions: 0,
-      verifiedCompletions: 0,
-      policyCompliant: true,
-    };
-    upsertAdSlot(slot);
-    setTitleEn('');
-    setTitleBn('');
-    setTargetUrl('');
-  };
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const maxVisits = useMemo(
+    () => Math.max(1, ...(summary?.slots.map((s) => s.visits) ?? [1])),
+    [summary]
+  );
 
   return (
-    <div className="space-y-6">
-      <form
-        onSubmit={handleAdd}
-        className="rounded-2xl border border-white/10 bg-[#15151D] p-5 space-y-4"
-      >
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-base font-semibold text-white">Add Advertisement Link</h2>
-          <span className="text-xs text-[#999999]">{ads.length} configured slots (unlimited supported)</span>
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <input
-            type="text"
-            required
-            placeholder="Title (English)"
-            value={titleEn}
-            onChange={(e) => setTitleEn(e.target.value)}
-            className="h-10 rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
-          />
-          <input
-            type="text"
-            placeholder="Title (Bengali)"
-            value={titleBn}
-            onChange={(e) => setTitleBn(e.target.value)}
-            className="h-10 rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
-          />
-          <input
-            type="text"
-            placeholder="Ad Network Name"
-            value={networkName}
-            onChange={(e) => setNetworkName(e.target.value)}
-            className="h-10 rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
-          />
-          <select
-            value={groupId}
-            onChange={(e) => setGroupId(e.target.value)}
-            className="h-10 rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white focus:border-[#ED073B]/70 focus:outline-none"
-          >
-            {adGroups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <input
-            type="url"
-            required
-            placeholder="https://your-policy-compliant-ad-network.example/offer"
-            value={targetUrl}
-            onChange={(e) => setTargetUrl(e.target.value)}
-            className="h-10 flex-1 rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white placeholder-[#666666] focus:border-[#ED073B]/70 focus:outline-none"
-          />
-          <button
-            type="submit"
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#ED073B] px-5 text-xs font-semibold text-white hover:bg-[#FF426B]"
-          >
-            <Plus className="h-4 w-4" />
-            Add Ad URL
-          </button>
-        </div>
-        <p className="text-[11px] text-[#888888]">
-          Ensure every configured URL complies with the advertising network’s content policies.
-        </p>
-      </form>
-
-      {/* Random Selection Configuration */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-[#ED073B]/30 bg-[#1A1319] p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/[0.07] p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#ED073B]/20 text-[#FF426B]">
-            <Shuffle className="h-5 w-5" />
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
+            <Lock className="h-5 w-5" />
           </div>
           <div>
-            <h3 className="text-sm font-semibold text-white">Random Ad Selection Per Video</h3>
-            <p className="text-xs text-[#CCCCCC]">
-              Selects unique active links randomly from the {ads.filter((a) => a.enabled).length} enabled URLs for each video.
+            <h2 className="text-base font-bold text-white">Protected Automatic Advertisement System</h2>
+            <p className="mt-0.5 text-xs text-emerald-100/90">
+              All {summary?.totalSlots ?? 11} platform advertisement URLs are locked strictly on the backend.
+              They cannot be viewed, edited, deleted, or replaced through the Admin Panel.
             </p>
           </div>
         </div>
-        <label className="flex shrink-0 items-center gap-2 text-xs text-[#CCCCCC]">
-          <span>Links / Video:</span>
-          <input
-            type="number"
-            min={1}
-            max={Math.max(1, ads.length)}
-            value={siteSettings.randomAdsPerVideo ?? 5}
-            onChange={(e) =>
-              updateSiteSettings({
-                randomAdsPerVideo: Math.max(1, Math.min(ads.length || 5, Number(e.target.value))),
-              })
-            }
-            className="h-9 w-16 rounded-lg border border-white/15 bg-[#0D0D14] px-2 text-center font-mono text-white tabular-nums"
-          />
-        </label>
+        <button
+          type="button"
+          onClick={load}
+          className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 text-xs font-medium text-white"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
       </div>
 
-      {/* Mobile Cards View */}
+      {error && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-[#FF1E42]/35 bg-[#FF1E42]/10 p-4 text-sm text-red-100">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF3B5C]" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {summary && (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+            <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-4 sm:p-5">
+              <p className="text-xs text-[#94A3B8]">Protected Pool</p>
+              <p className="mt-2 font-mono text-2xl font-bold text-white tabular-nums">
+                {summary.totalSlots}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-4 sm:p-5">
+              <p className="text-xs text-[#94A3B8]">Active Slots</p>
+              <p className="mt-2 font-mono text-2xl font-bold text-emerald-400 tabular-nums">
+                {summary.activeSlots}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-4 sm:p-5">
+              <p className="text-xs text-[#94A3B8]">Auto Ads / Video</p>
+              <p className="mt-2 font-mono text-2xl font-bold text-[#FF3B5C] tabular-nums">
+                {summary.adsPerVideo}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-4 sm:p-5">
+              <p className="text-xs text-[#94A3B8]">Recorded Ad Visits</p>
+              <p className="mt-2 font-mono text-2xl font-bold text-white tabular-nums">
+                {summary.totalVisits.toLocaleString()}
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#0D1324] p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
+                <BarChart3 className="h-4 w-4 text-[#FF3B5C]" />
+                Anonymous Slot Visit Breakdown (Read-Only)
+              </h3>
+              <span className="text-xs text-[#94A3B8]">Raw URLs hidden</span>
+            </div>
+            <div className="space-y-3">
+              {summary.slots.map((slot) => {
+                const pct = Math.round((slot.visits / maxVisits) * 100);
+                return (
+                  <div key={slot.slotNumber} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="flex items-center gap-2 font-medium text-white">
+                        <Lock className="h-3 w-3 text-[#64748B]" />
+                        {slot.label}
+                      </span>
+                      <span className="font-mono text-[#CBD5E1] tabular-nums">
+                        {slot.visits.toLocaleString()} visits ·{' '}
+                        <span className={slot.enabled ? 'text-emerald-400' : 'text-[#94A3B8]'}>
+                          {slot.enabled ? 'Active' : 'Disabled'}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#060912]">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#D90429] to-[#FF3B5C]"
+                        style={{ width: `${slot.visits > 0 ? Math.max(2, pct) : 0}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function AdminUsersPage() {
+  const { pushToast } = usePlatform();
+  const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [viewingUser, setViewingUser] = useState<AdminUserRow | null>(null);
+  const [userVideos, setUserVideos] = useState<
+    Array<{ id: string; titleEn: string; status: string; views: number; partsCount: number; uploadDate: string }>
+  >([]);
+  const [videosLoading, setVideosLoading] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await adminApi.getUsers();
+      setUsers(res.users);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load users from D1 database.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter(
+      (u) =>
+        u.fullName.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        u.mobile.toLowerCase().includes(q)
+    );
+  }, [users, search]);
+
+  const handleToggleStatus = async (u: AdminUserRow) => {
+    const next = u.status === 'active' ? 'suspended' : 'active';
+    try {
+      await adminApi.updateUserStatus(u.id, next);
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, status: next } : x)));
+      pushToast({ variant: 'success', title: `Account marked as ${next}` });
+    } catch (err) {
+      pushToast({ variant: 'error', title: err instanceof Error ? err.message : 'Status update failed.' });
+    }
+  };
+
+  const handleToggleUpload = async (u: AdminUserRow) => {
+    const next = !u.canUpload;
+    try {
+      await adminApi.updateUserUploadPermission(u.id, next);
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, canUpload: next } : x)));
+      pushToast({
+        variant: 'info',
+        title: next ? 'Upload permission enabled' : 'Upload permission paused',
+      });
+    } catch (err) {
+      pushToast({ variant: 'error', title: err instanceof Error ? err.message : 'Permission update failed.' });
+    }
+  };
+
+  const openUserDetails = async (u: AdminUserRow) => {
+    setViewingUser(u);
+    setUserVideos([]);
+    setVideosLoading(true);
+    try {
+      const res = await adminApi.getUserVideos(u.id);
+      setUserVideos(res.videos);
+    } catch {
+      setUserVideos([]);
+    } finally {
+      setVideosLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 sm:space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative w-full sm:max-w-sm">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search name, email, or mobile..."
+            className="h-10 w-full rounded-xl border border-white/10 bg-[#0D1324] pl-9 pr-3 text-sm text-white placeholder-[#64748B] focus:border-[#FF1E42]/70 focus:outline-none"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          className="inline-flex min-h-[40px] w-fit items-center gap-1.5 rounded-xl border border-white/10 bg-[#0D1324] px-3.5 text-xs font-medium text-white"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh ({users.length})
+        </button>
+      </div>
+
+      {error && (
+        <div className="rounded-2xl border border-[#FF1E42]/35 bg-[#FF1E42]/10 p-4 text-sm text-red-100">
+          {error}
+        </div>
+      )}
+
+      {/* Mobile Cards */}
       <div className="space-y-3 md:hidden">
-        {ads.map((ad) => (
-          <div key={ad.id} className="space-y-3 rounded-2xl border border-white/10 bg-[#15151D] p-4">
+        {filtered.map((u) => (
+          <div key={u.id} className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#0D1324] p-4">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <p className="font-mono text-[11px] text-[#FF426B]">#{ad.order} · {ad.impressions} clicks</p>
-                <p className="truncate text-sm font-semibold text-white">{ad.titleEn}</p>
-                <p className="truncate text-xs text-[#888888]">{ad.networkName}</p>
+                <p className="truncate font-semibold text-white">{u.fullName}</p>
+                <p className="break-all text-xs text-[#CBD5E1]">{u.email}</p>
+                <p className="text-xs text-[#94A3B8]">{u.mobile} · {u.videosCount} video(s)</p>
               </div>
-              <button
-                type="button"
-                onClick={() => upsertAdSlot({ ...ad, enabled: !ad.enabled })}
-                className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                  ad.enabled ? 'bg-emerald-500/15 text-emerald-400' : 'bg-white/5 text-[#888888]'
+              <span
+                className={`shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-semibold capitalize ${
+                  u.status === 'active'
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : 'bg-[#FF1E42]/15 text-[#FF3B5C]'
                 }`}
               >
-                {ad.enabled ? 'Enabled' : 'Disabled'}
-              </button>
+                {u.status}
+              </span>
             </div>
-            <input
-              type="url"
-              value={ad.targetUrl}
-              onChange={(e) => upsertAdSlot({ ...ad, targetUrl: e.target.value })}
-              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-xs text-[#DDDDDD]"
-            />
-            <div className="flex justify-end">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  requestConfirm({
-                    title: 'Delete Advertisement Slot',
-                    description: `Remove "${ad.titleEn}" from its unlock group?`,
-                    destructive: true,
-                    confirmLabel: 'Delete',
-                    onConfirm: () => deleteAdSlot(ad.id),
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded-lg bg-[#ED073B]/15 px-3 py-1.5 text-xs font-medium text-[#FF426B]"
+                onClick={() => void openUserDetails(u)}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-white/[0.08] px-3 text-xs text-white"
               >
-                <Trash2 className="h-3.5 w-3.5" />
-                Remove
+                <Eye className="h-3.5 w-3.5" />
+                Details
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleUpload(u)}
+                className={`min-h-[38px] rounded-xl px-3 text-xs font-medium ${
+                  u.canUpload ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/5 text-[#94A3B8]'
+                }`}
+              >
+                Upload: {u.canUpload ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleStatus(u)}
+                className="ml-auto min-h-[38px] rounded-xl border border-white/15 px-3 text-xs font-medium text-white"
+              >
+                {u.status === 'active' ? 'Suspend' : 'Activate'}
               </button>
             </div>
           </div>
         ))}
       </div>
 
-      {/* Desktop Table View */}
-      <div className="hidden overflow-x-auto rounded-2xl border border-white/10 bg-[#15151D] md:block">
+      {/* Desktop Table */}
+      <div className="hidden overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#0D1324] md:block">
         <table className="w-full min-w-[760px] text-left text-sm">
-          <thead className="border-b border-white/10 text-xs text-[#999999]">
+          <thead className="border-b border-white/[0.07] text-xs text-[#94A3B8]">
             <tr>
-              <th className="px-4 py-3 font-medium">Order</th>
-              <th className="px-4 py-3 font-medium">Title & Network</th>
-              <th className="px-4 py-3 font-medium">Target URL</th>
-              <th className="px-4 py-3 font-medium text-right">Clicks</th>
+              <th className="px-4 py-3 font-medium">User</th>
+              <th className="px-4 py-3 font-medium">Email / Mobile</th>
+              <th className="px-4 py-3 font-medium text-right">Videos</th>
+              <th className="px-4 py-3 font-medium">Upload Access</th>
               <th className="px-4 py-3 font-medium">Status</th>
               <th className="px-4 py-3 font-medium text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-white/[0.06]">
-            {ads.map((ad) => (
-              <tr key={ad.id} className="hover:bg-white/[0.02]">
-                <td className="px-4 py-3 font-mono text-xs text-[#CCCCCC] tabular-nums">
-                  #{ad.order}
-                </td>
+          <tbody className="divide-y divide-white/[0.05]">
+            {filtered.map((u) => (
+              <tr key={u.id} className="hover:bg-white/[0.02]">
                 <td className="px-4 py-3">
-                  <p className="font-medium text-white">{ad.titleEn}</p>
-                  <p className="text-xs text-[#888888]">{ad.networkName}</p>
+                  <p className="font-medium text-white">{u.fullName}</p>
+                  <p className="text-[11px] uppercase text-[#FF3B5C]">{u.role}</p>
                 </td>
-                <td className="px-4 py-3">
-                  <input
-                    type="url"
-                    value={ad.targetUrl}
-                    onChange={(e) => upsertAdSlot({ ...ad, targetUrl: e.target.value })}
-                    className="h-9 w-full max-w-xs rounded-lg border border-white/10 bg-[#0D0D14] px-2.5 text-xs text-[#DDDDDD] focus:border-[#ED073B]/70 focus:outline-none"
-                  />
+                <td className="px-4 py-3 text-xs text-[#CBD5E1]">
+                  {u.email}
+                  <span className="block text-[#94A3B8]">{u.mobile}</span>
                 </td>
-                <td className="px-4 py-3 text-right font-mono text-xs text-[#CCCCCC] tabular-nums">
-                  {ad.impressions}
+                <td className="px-4 py-3 text-right font-mono text-xs text-white tabular-nums">
+                  {u.videosCount}
                 </td>
                 <td className="px-4 py-3">
                   <button
                     type="button"
-                    onClick={() => upsertAdSlot({ ...ad, enabled: !ad.enabled })}
+                    onClick={() => void handleToggleUpload(u)}
                     className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                      ad.enabled
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-white/5 text-[#888888]'
+                      u.canUpload ? 'bg-emerald-500/15 text-emerald-400' : 'bg-white/5 text-[#94A3B8]'
                     }`}
                   >
-                    {ad.enabled ? 'Enabled' : 'Disabled'}
+                    {u.canUpload ? 'Allowed' : 'Paused'}
                   </button>
                 </td>
-                <td className="px-4 py-3 text-right">
+                <td className="px-4 py-3 text-xs capitalize">
+                  <span className={u.status === 'active' ? 'text-emerald-400' : 'text-[#FF3B5C]'}>
+                    {u.status}
+                  </span>
+                </td>
+                <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                   <button
                     type="button"
-                    onClick={() =>
-                      requestConfirm({
-                        title: 'Delete Advertisement Slot',
-                        description: `Remove "${ad.titleEn}" from its unlock group?`,
-                        destructive: true,
-                        confirmLabel: 'Delete',
-                        onConfirm: () => deleteAdSlot(ad.id),
-                      })
-                    }
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#999999] hover:bg-[#ED073B]/15 hover:text-[#FF426B]"
-                    aria-label="Delete ad"
+                    onClick={() => void openUserDetails(u)}
+                    className="rounded-lg bg-white/[0.08] px-2.5 py-1.5 text-xs text-white hover:bg-white/15"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    Details
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleStatus(u)}
+                    className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+                  >
+                    {u.status === 'active' ? 'Suspend' : 'Activate'}
                   </button>
                 </td>
               </tr>
@@ -259,372 +373,74 @@ export function AdminAdsManager() {
           </tbody>
         </table>
       </div>
-    </div>
-  );
-}
 
-export function AdminAdGroupsManager() {
-  const { adGroups, upsertAdGroup } = usePlatform();
-  const [name, setName] = useState('');
-  const [requiredAds, setRequiredAds] = useState(5);
-  const [countdownSeconds, setCountdownSeconds] = useState(5);
-  const [unlockDurationMinutes, setUnlockDurationMinutes] = useState(60);
-
-  const handleCreate = (e: React.FormEvent) => {
-    e.preventDefault();
-    const created: AdGroup = {
-      id: `grp-${Date.now()}`,
-      name: name.trim(),
-      description: `Custom ${requiredAds}-step group (${unlockDurationMinutes} min unlock).`,
-      requiredAds,
-      countdownSeconds,
-      unlockDurationMinutes,
-      enabled: true,
-      requiresServerVerification: true,
-    };
-    upsertAdGroup(created);
-    setName('');
-  };
-
-  return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {adGroups.map((group) => (
+      {/* User Details & Uploaded Videos Modal */}
+      {viewingUser && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end justify-center bg-black/80 p-2 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setViewingUser(null)}
+        >
           <div
-            key={group.id}
-            className="rounded-2xl border border-white/10 bg-[#15151D] p-5 space-y-4"
+            className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0D1324] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start justify-between border-b border-white/[0.08] p-5">
               <div>
-                <h3 className="text-base font-semibold text-white">{group.name}</h3>
-                <p className="mt-1 text-xs text-[#999999]">{group.description}</p>
+                <h3 className="text-base font-bold text-white">{viewingUser.fullName}</h3>
+                <p className="text-xs uppercase text-[#FF3B5C]">{viewingUser.role}</p>
               </div>
               <button
                 type="button"
-                onClick={() => upsertAdGroup({ ...group, enabled: !group.enabled })}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                  group.enabled
-                    ? 'bg-emerald-500/15 text-emerald-400'
-                    : 'bg-white/5 text-[#888888]'
-                }`}
+                onClick={() => setViewingUser(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-[#CBD5E1]"
               >
-                {group.enabled ? 'Active' : 'Paused'}
+                <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-3 text-xs">
-              <label className="space-y-1">
-                <span className="text-[#888888]">Ads Required</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={group.requiredAds}
-                  onChange={(e) =>
-                    upsertAdGroup({ ...group, requiredAds: Math.max(1, Number(e.target.value)) })
-                  }
-                  className="h-9 w-full rounded-lg border border-white/10 bg-[#0D0D14] px-2.5 font-mono text-white tabular-nums"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[#888888]">Countdown (s)</span>
-                <input
-                  type="number"
-                  min={3}
-                  max={60}
-                  value={group.countdownSeconds}
-                  onChange={(e) =>
-                    upsertAdGroup({
-                      ...group,
-                      countdownSeconds: Math.max(3, Number(e.target.value)),
-                    })
-                  }
-                  className="h-9 w-full rounded-lg border border-white/10 bg-[#0D0D14] px-2.5 font-mono text-white tabular-nums"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[#888888]">Unlock (min)</span>
-                <input
-                  type="number"
-                  min={5}
-                  max={1440}
-                  value={group.unlockDurationMinutes}
-                  onChange={(e) =>
-                    upsertAdGroup({
-                      ...group,
-                      unlockDurationMinutes: Math.max(5, Number(e.target.value)),
-                    })
-                  }
-                  className="h-9 w-full rounded-lg border border-white/10 bg-[#0D0D14] px-2.5 font-mono text-white tabular-nums"
-                />
-              </label>
+            <div className="flex-1 space-y-4 overflow-y-auto p-5">
+              <div className="space-y-1.5 rounded-xl bg-[#070B16] p-4 text-xs text-[#CBD5E1]">
+                <p className="break-all"><span className="text-[#94A3B8]">Email:</span> {viewingUser.email}</p>
+                <p><span className="text-[#94A3B8]">Mobile:</span> {viewingUser.mobile}</p>
+                <p><span className="text-[#94A3B8]">Joined:</span> {viewingUser.joinedAt}</p>
+                <p><span className="text-[#94A3B8]">Status:</span> {viewingUser.status}</p>
+                <p><span className="text-[#94A3B8]">Upload Permission:</span> {viewingUser.canUpload ? 'Allowed' : 'Paused'}</p>
+              </div>
+              <div className="space-y-2">
+                <h4 className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Film className="h-3.5 w-3.5 text-[#FF3B5C]" />
+                  Uploaded Videos ({userVideos.length})
+                </h4>
+                {videosLoading ? (
+                  <p className="text-xs text-[#94A3B8]">Loading user videos...</p>
+                ) : userVideos.length === 0 ? (
+                  <p className="rounded-xl bg-[#070B16] p-3 text-xs text-[#94A3B8]">
+                    This user has not uploaded any videos yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {userVideos.map((v) => (
+                      <div key={v.id} className="flex items-center justify-between gap-2 rounded-xl bg-[#070B16] p-3 text-xs">
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-white">{v.titleEn}</p>
+                          <p className="text-[11px] text-[#94A3B8]">{v.uploadDate} · {v.partsCount} part(s)</p>
+                        </div>
+                        <span className="shrink-0 capitalize text-emerald-400">{v.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-        ))}
-      </div>
-
-      <form
-        onSubmit={handleCreate}
-        className="rounded-2xl border border-white/10 bg-[#15151D] p-5 space-y-4"
-      >
-        <h3 className="text-base font-semibold text-white">Create New Advertisement Group</h3>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-          <input
-            type="text"
-            required
-            placeholder="Group Name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="h-10 rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
-          />
-          <input
-            type="number"
-            min={1}
-            max={10}
-            value={requiredAds}
-            onChange={(e) => setRequiredAds(Number(e.target.value))}
-            aria-label="Required Ads"
-            className="h-10 rounded-xl border border-white/10 bg-[#0D0D14] px-3 font-mono text-sm text-white tabular-nums"
-          />
-          <input
-            type="number"
-            min={3}
-            max={60}
-            value={countdownSeconds}
-            onChange={(e) => setCountdownSeconds(Number(e.target.value))}
-            aria-label="Countdown Seconds"
-            className="h-10 rounded-xl border border-white/10 bg-[#0D0D14] px-3 font-mono text-sm text-white tabular-nums"
-          />
-          <input
-            type="number"
-            min={5}
-            max={1440}
-            value={unlockDurationMinutes}
-            onChange={(e) => setUnlockDurationMinutes(Number(e.target.value))}
-            aria-label="Unlock Duration Minutes"
-            className="h-10 rounded-xl border border-white/10 bg-[#0D0D14] px-3 font-mono text-sm text-white tabular-nums"
-          />
         </div>
-        <button
-          type="submit"
-          className="h-10 rounded-xl bg-[#ED073B] px-5 text-xs font-semibold text-white hover:bg-[#FF426B]"
-        >
-          Save New Group
-        </button>
-      </form>
+      )}
     </div>
   );
 }
 
-export function AdminAdAnalytics() {
-  const { ads } = usePlatform();
-  const totalImpressions = ads.reduce((sum, a) => sum + a.impressions, 0);
-  const totalVerified = ads.reduce((sum, a) => sum + a.verifiedCompletions, 0);
-  const rate = totalImpressions > 0 ? ((totalVerified / totalImpressions) * 100).toFixed(1) : '0.0';
-
-  return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl border border-white/10 bg-[#15151D] p-5">
-          <p className="text-xs text-[#999999]">Total Impressions (Demo)</p>
-          <p className="mt-2 text-2xl font-bold text-white tabular-nums">
-            {totalImpressions.toLocaleString()}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-white/10 bg-[#15151D] p-5">
-          <p className="text-xs text-[#999999]">Verified Completions</p>
-          <p className="mt-2 text-2xl font-bold text-emerald-400 tabular-nums">
-            {totalVerified.toLocaleString()}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-white/10 bg-[#15151D] p-5">
-          <p className="text-xs text-[#999999]">Completion Rate</p>
-          <p className="mt-2 text-2xl font-bold text-[#FF426B] tabular-nums">{rate}%</p>
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-white/10 bg-[#15151D] p-6 space-y-4">
-        <h3 className="flex items-center gap-2 text-base font-semibold text-white">
-          <BarChart3 className="h-4 w-4 text-[#FF426B]" />
-          Completion by Slot
-        </h3>
-        <div className="space-y-3">
-          {ads.map((ad) => {
-            const pct = ad.impressions > 0 ? Math.round((ad.verifiedCompletions / ad.impressions) * 100) : 0;
-            return (
-              <div key={ad.id} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-white font-medium">{ad.titleEn}</span>
-                  <span className="font-mono text-[#CCCCCC] tabular-nums">
-                    {ad.verifiedCompletions.toLocaleString()} / {ad.impressions.toLocaleString()} ({pct}%)
-                  </span>
-                </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#0D0D14]">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#ED073B] to-[#FF426B]"
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export function AdminSettingsPanel({ mode }: { mode: string }) {
-  const { siteSettings, updateSiteSettings } = usePlatform();
-
-  if (mode === 'branding') {
-    return (
-      <div className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-5 sm:p-6">
-        <h2 className="text-lg font-semibold text-white">Logo & Banner Settings</h2>
-        <label className="block space-y-1.5 text-xs text-[#CCCCCC]">
-          <span>Website Logo Text</span>
-          <input
-            type="text"
-            value={siteSettings.logoText}
-            onChange={(e) => updateSiteSettings({ logoText: e.target.value })}
-            className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white"
-          />
-        </label>
-        <ImagePickerField
-          label="Website Logo Image (optional)"
-          value={siteSettings.logoImageUrl ?? ''}
-          onChange={(next) => updateSiteSettings({ logoImageUrl: next })}
-        />
-        <label className="block space-y-1.5 text-xs text-[#CCCCCC]">
-          <span>Hero Banner Headline Override (English)</span>
-          <input
-            type="text"
-            placeholder="Leave blank to use featured video title"
-            value={siteSettings.heroTitleOverrideEn}
-            onChange={(e) => updateSiteSettings({ heroTitleOverrideEn: e.target.value })}
-            className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white"
-          />
-        </label>
-        <label className="block space-y-1.5 text-xs text-[#CCCCCC]">
-          <span>Hero Banner Headline Override (Bengali)</span>
-          <input
-            type="text"
-            placeholder="ফাকা রাখলে ফিচার্ড ভিডিওর শিরোনাম দেখাবে"
-            value={siteSettings.heroTitleOverrideBn}
-            onChange={(e) => updateSiteSettings({ heroTitleOverrideBn: e.target.value })}
-            className="h-11 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-4 text-sm text-white"
-          />
-        </label>
-      </div>
-    );
-  }
-
-  if (mode === 'privacy' || mode === 'terms') {
-    const isPrivacy = mode === 'privacy';
-    return (
-      <div className="max-w-3xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-6">
-        <h2 className="text-lg font-semibold text-white">
-          {isPrivacy ? 'Privacy Policy Editor' : 'Terms & Conditions Editor'}
-        </h2>
-        <label className="block space-y-1.5 text-xs text-[#CCCCCC]">
-          <span>English Text</span>
-          <textarea
-            rows={5}
-            value={isPrivacy ? siteSettings.privacyPolicyEn : siteSettings.termsEn}
-            onChange={(e) =>
-              updateSiteSettings(
-                isPrivacy ? { privacyPolicyEn: e.target.value } : { termsEn: e.target.value }
-              )
-            }
-            className="w-full rounded-xl border border-white/10 bg-[#0D0D14] p-3 text-sm text-white"
-          />
-        </label>
-        <label className="block space-y-1.5 text-xs text-[#CCCCCC]">
-          <span>Bengali Text</span>
-          <textarea
-            rows={5}
-            value={isPrivacy ? siteSettings.privacyPolicyBn : siteSettings.termsBn}
-            onChange={(e) =>
-              updateSiteSettings(
-                isPrivacy ? { privacyPolicyBn: e.target.value } : { termsBn: e.target.value }
-              )
-            }
-            className="w-full rounded-xl border border-white/10 bg-[#0D0D14] p-3 text-sm text-white"
-          />
-        </label>
-      </div>
-    );
-  }
-
-  if (mode === 'age') {
-    return (
-      <div className="max-w-xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-6">
-        <h2 className="text-lg font-semibold text-white">Age Verification Settings</h2>
-        <label className="flex items-center justify-between rounded-xl bg-[#0D0D14] p-4 text-sm text-white">
-          <span>Enable 18+ Age Confirmation Screen</span>
-          <input
-            type="checkbox"
-            checked={siteSettings.ageGateEnabled}
-            onChange={(e) => updateSiteSettings({ ageGateEnabled: e.target.checked })}
-            className="h-4 w-4 accent-[#ED073B]"
-          />
-        </label>
-        <label className="block space-y-1.5 text-xs text-[#CCCCCC]">
-          <span>Minimum Age Threshold</span>
-          <input
-            type="number"
-            min={18}
-            max={21}
-            value={siteSettings.minimumAge}
-            onChange={(e) => updateSiteSettings({ minimumAge: Math.max(18, Number(e.target.value)) })}
-            className="h-10 w-32 rounded-xl border border-white/10 bg-[#0D0D14] px-3 font-mono text-white tabular-nums"
-          />
-        </label>
-        <label className="flex items-center justify-between rounded-xl bg-[#0D0D14] p-4 text-sm text-white">
-          <span>Require Creator Consent Declaration on Upload</span>
-          <input
-            type="checkbox"
-            checked={siteSettings.requireConsentDeclaration}
-            onChange={(e) => updateSiteSettings({ requireConsentDeclaration: e.target.checked })}
-            className="h-4 w-4 accent-[#ED073B]"
-          />
-        </label>
-      </div>
-    );
-  }
-
-  if (mode === 'security') {
-    return (
-      <div className="max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-5 text-sm text-[#CCCCCC] sm:p-6">
-        <h2 className="text-lg font-semibold text-white">Security & Role Verification</h2>
-        <div className="rounded-xl bg-[#0D0D14] p-4 space-y-2">
-          <p className="text-xs text-[#888888]">Admin Access Status</p>
-          <p className="font-mono text-sm text-emerald-400">Protected Server-Verified Session</p>
-          <p className="text-xs text-amber-300">
-            Authorized administrator credentials are stored strictly as a server-side secret and
-            never exposed in frontend code or UI responses.
-          </p>
-        </div>
-        <ul className="space-y-2 text-xs text-[#BBBBBB]">
-          <li>• Sessions use HTTP-only cookies stored as SHA-256 hashes inside Cloudflare D1.</li>
-          <li>• Passwords are salted and hashed with PBKDF2-SHA256 (100,000 iterations).</li>
-          <li>• Protected video URLs are never bundled inside public frontend responses.</li>
-          <li>• Ad unlock steps require server-side verification against D1 cooldowns.</li>
-          <li>• External ad URLs are validated strictly to allow only http/https schemes.</li>
-        </ul>
-      </div>
-    );
-  }
-
-  // Website Settings (Brand Identity, Homepage Toggles, and Mobile App Download APK Info)
-  const toggles: { key: keyof typeof siteSettings; label: string }[] = [
-    { key: 'showHeroSection', label: 'Show Hero Banner Carousel' },
-    { key: 'showTrendingSection', label: 'Show Trending Videos Section' },
-    { key: 'showLatestSection', label: 'Show Latest Videos Section' },
-    { key: 'showMostViewedSection', label: 'Show Most Viewed Section' },
-    { key: 'showCreatorsSection', label: 'Show Featured Creators Section' },
-    { key: 'showPremiumSection', label: 'Show Premium Videos Section' },
-    { key: 'showPromoBanner', label: 'Show Creator Subscription Promo Banner' },
-  ];
+export function AdminAppSettingsPage() {
+  const { siteSettings, updateSiteSettings, pushToast } = usePlatform();
+  const [saving, setSaving] = useState(false);
 
   const app = siteSettings.appDownload ?? {
     appName: siteSettings.siteName,
@@ -635,160 +451,283 @@ export function AdminSettingsPanel({ mode }: { mode: string }) {
     releaseNotesEn: '',
     releaseNotesBn: '',
     comingSoon: true,
-    updatedAt: '2026-12-23',
+    updatedAt: new Date().toISOString().slice(0, 10),
+  };
+
+  useEffect(() => {
+    void adminApi
+      .getSettings()
+      .then((res) => {
+        if (res.settings) updateSiteSettings(res.settings);
+      })
+      .catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handlePersist = async () => {
+    setSaving(true);
+    try {
+      await adminApi.saveSettings(siteSettings);
+      pushToast({ variant: 'success', title: 'App settings saved to database' });
+    } catch (err) {
+      pushToast({ variant: 'error', title: err instanceof Error ? err.message : 'Failed to save settings.' });
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
+    <div className="max-w-3xl space-y-5 rounded-2xl border border-white/[0.08] bg-[#0D1324] p-5 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <Smartphone className="h-5 w-5 text-[#FF3B5C]" />
+          <h2 className="text-lg font-bold text-white">App Settings (Android & PWA)</h2>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handlePersist()}
+          disabled={saving}
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-4 text-xs font-semibold text-white disabled:opacity-60"
+        >
+          <Save className="h-3.5 w-3.5" />
+          {saving ? 'Saving...' : 'Save Settings'}
+        </button>
+      </div>
+
+      <label className="flex cursor-pointer items-center justify-between rounded-xl bg-[#070B16] px-4 py-3 text-sm text-white">
+        <span>Show "Coming Soon" instead of APK download link</span>
+        <input
+          type="checkbox"
+          checked={app.comingSoon}
+          onChange={(e) =>
+            updateSiteSettings({
+              appDownload: { ...app, comingSoon: e.target.checked, updatedAt: new Date().toISOString().slice(0, 10) },
+            })
+          }
+          className="h-4 w-4 accent-[#FF1E42]"
+        />
+      </label>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="space-y-1 text-xs text-[#CBD5E1]">
+          <span>App Name</span>
+          <input
+            type="text"
+            value={app.appName}
+            onChange={(e) => updateSiteSettings({ appDownload: { ...app, appName: e.target.value } })}
+            className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-sm text-white"
+          />
+        </label>
+        <label className="space-y-1 text-xs text-[#CBD5E1]">
+          <span>Version (e.g. 1.0.0)</span>
+          <input
+            type="text"
+            value={app.version}
+            onChange={(e) => updateSiteSettings({ appDownload: { ...app, version: e.target.value } })}
+            className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-sm text-white"
+          />
+        </label>
+        <label className="space-y-1 text-xs text-[#CBD5E1]">
+          <span>APK File Size (e.g. 18 MB)</span>
+          <input
+            type="text"
+            value={app.apkSizeLabel}
+            onChange={(e) => updateSiteSettings({ appDownload: { ...app, apkSizeLabel: e.target.value } })}
+            className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-sm text-white"
+          />
+        </label>
+        <label className="space-y-1 text-xs text-[#CBD5E1]">
+          <span>Min Android Version</span>
+          <input
+            type="text"
+            value={app.minAndroidVersion}
+            onChange={(e) => updateSiteSettings({ appDownload: { ...app, minAndroidVersion: e.target.value } })}
+            className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-sm text-white"
+          />
+        </label>
+      </div>
+
+      <label className="block space-y-1 text-xs text-[#CBD5E1]">
+        <span>Android APK Download URL (https://...)</span>
+        <input
+          type="url"
+          placeholder="https://example.com/pom-pom-group.apk"
+          value={app.apkUrl}
+          onChange={(e) =>
+            updateSiteSettings({
+              appDownload: { ...app, apkUrl: e.target.value, updatedAt: new Date().toISOString().slice(0, 10) },
+            })
+          }
+          className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-sm text-white placeholder-[#64748B]"
+        />
+      </label>
+
+      <label className="block space-y-1 text-xs text-[#CBD5E1]">
+        <span>Release Notes (English)</span>
+        <textarea
+          rows={2}
+          value={app.releaseNotesEn}
+          onChange={(e) => updateSiteSettings({ appDownload: { ...app, releaseNotesEn: e.target.value } })}
+          className="w-full rounded-xl border border-white/10 bg-[#070B16] p-3 text-xs text-white"
+        />
+      </label>
+
+      <label className="block space-y-1 text-xs text-[#CBD5E1]">
+        <span>Release Notes (Bengali)</span>
+        <textarea
+          rows={2}
+          value={app.releaseNotesBn}
+          onChange={(e) => updateSiteSettings({ appDownload: { ...app, releaseNotesBn: e.target.value } })}
+          className="w-full rounded-xl border border-white/10 bg-[#070B16] p-3 text-xs text-white"
+        />
+      </label>
+    </div>
+  );
+}
+
+export function AdminWebsiteSettingsPage() {
+  const { siteSettings, updateSiteSettings, pushToast } = usePlatform();
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    void adminApi
+      .getSettings()
+      .then((res) => {
+        if (res.settings) updateSiteSettings(res.settings);
+      })
+      .catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handlePersist = async () => {
+    setSaving(true);
+    try {
+      await adminApi.saveSettings(siteSettings);
+      pushToast({ variant: 'success', title: 'Website settings saved to database' });
+    } catch (err) {
+      pushToast({ variant: 'error', title: err instanceof Error ? err.message : 'Failed to save settings.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggles: { key: keyof typeof siteSettings; label: string }[] = [
+    { key: 'showHeroSection', label: 'Show Hero Banner Carousel' },
+    { key: 'showTrendingSection', label: 'Show Trending Videos Section' },
+    { key: 'showLatestSection', label: 'Show Latest Videos Section' },
+    { key: 'showMostViewedSection', label: 'Show Most Viewed Section' },
+    { key: 'showCreatorsSection', label: 'Show Featured Creators Section' },
+    { key: 'showPremiumSection', label: 'Show Premium Videos Section' },
+    { key: 'showPromoBanner', label: 'Show Creator Subscription Promo Banner' },
+  ];
+
+  return (
     <div className="max-w-3xl space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-white">Website Settings</h2>
+          <p className="text-xs text-[#94A3B8]">
+            Manage brand identity, homepage sections, 18+ age verification, and security status.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handlePersist()}
+          disabled={saving}
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-4 text-xs font-semibold text-white disabled:opacity-60"
+        >
+          <Save className="h-3.5 w-3.5" />
+          {saving ? 'Saving...' : 'Save to Database'}
+        </button>
+      </div>
+
       {/* Brand Identity */}
-      <div className="space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-5 sm:p-6">
-        <h2 className="text-lg font-semibold text-white">Website Name & Logo</h2>
+      <div className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#0D1324] p-5">
+        <h3 className="text-sm font-semibold text-white">Brand Identity & Logo</h3>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="block space-y-1 text-xs text-[#CCCCCC]">
+          <label className="space-y-1 text-xs text-[#CBD5E1]">
             <span>Website Name</span>
             <input
               type="text"
               value={siteSettings.siteName}
               onChange={(e) => updateSiteSettings({ siteName: e.target.value })}
-              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-sm text-white"
             />
           </label>
-          <label className="block space-y-1 text-xs text-[#CCCCCC]">
+          <label className="space-y-1 text-xs text-[#CBD5E1]">
             <span>Header Logo Text</span>
             <input
               type="text"
               value={siteSettings.logoText}
               onChange={(e) => updateSiteSettings({ logoText: e.target.value })}
-              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-sm text-white"
             />
           </label>
         </div>
-        <ImagePickerField
-          label="Website Logo Image (optional PNG/JPG/WebP)"
-          value={siteSettings.logoImageUrl ?? ''}
-          onChange={(next) => updateSiteSettings({ logoImageUrl: next })}
+        <DeviceImageUploader
+          label="Website Logo Image (Upload from Device)"
+          assetType="logo"
+          aspectClass="h-24"
+          recommendedText="PNG/JPG/WebP logo image"
+          previewUrl={siteSettings.logoImageUrl}
+          onUploaded={(asset) => updateSiteSettings({ logoImageUrl: asset.url })}
         />
       </div>
 
-      {/* App Download APK Info */}
-      <div className="space-y-4 rounded-2xl border border-white/10 bg-[#15151D] p-5 sm:p-6">
-        <div className="flex items-center gap-2">
-          <Smartphone className="h-5 w-5 text-[#FF426B]" />
-          <h2 className="text-lg font-semibold text-white">Mobile App & APK Download Settings</h2>
-        </div>
-
-        <label className="flex cursor-pointer items-center justify-between rounded-xl bg-[#0D0D14] px-4 py-3 text-sm text-white">
-          <span>Show "Coming Soon" instead of APK download link</span>
-          <input
-            type="checkbox"
-            checked={app.comingSoon}
-            onChange={(e) =>
-              updateSiteSettings({
-                appDownload: { ...app, comingSoon: e.target.checked, updatedAt: new Date().toISOString().slice(0, 10) },
-              })
-            }
-            className="h-4 w-4 accent-[#ED073B]"
-          />
-        </label>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-xs text-[#CCCCCC]">
-            <span>App Name</span>
-            <input
-              type="text"
-              value={app.appName}
-              onChange={(e) => updateSiteSettings({ appDownload: { ...app, appName: e.target.value } })}
-              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
-            />
-          </label>
-          <label className="space-y-1 text-xs text-[#CCCCCC]">
-            <span>Version (e.g. 1.0.0)</span>
-            <input
-              type="text"
-              value={app.version}
-              onChange={(e) => updateSiteSettings({ appDownload: { ...app, version: e.target.value } })}
-              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
-            />
-          </label>
-          <label className="space-y-1 text-xs text-[#CCCCCC]">
-            <span>APK File Size (e.g. 18 MB)</span>
-            <input
-              type="text"
-              value={app.apkSizeLabel}
-              onChange={(e) => updateSiteSettings({ appDownload: { ...app, apkSizeLabel: e.target.value } })}
-              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
-            />
-          </label>
-          <label className="space-y-1 text-xs text-[#CCCCCC]">
-            <span>Min Android Version</span>
-            <input
-              type="text"
-              value={app.minAndroidVersion}
-              onChange={(e) =>
-                updateSiteSettings({ appDownload: { ...app, minAndroidVersion: e.target.value } })
-              }
-              className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white"
-            />
-          </label>
-        </div>
-
-        <label className="block space-y-1 text-xs text-[#CCCCCC]">
-          <span>Android APK Download URL (https://...)</span>
-          <input
-            type="url"
-            placeholder="https://example.com/pom-pom-group.apk"
-            value={app.apkUrl}
-            onChange={(e) =>
-              updateSiteSettings({
-                appDownload: { ...app, apkUrl: e.target.value, updatedAt: new Date().toISOString().slice(0, 10) },
-              })
-            }
-            className="h-10 w-full rounded-xl border border-white/10 bg-[#0D0D14] px-3 text-sm text-white placeholder-[#666666]"
-          />
-        </label>
-
-        <label className="block space-y-1 text-xs text-[#CCCCCC]">
-          <span>Release Notes (English)</span>
-          <textarea
-            rows={2}
-            value={app.releaseNotesEn}
-            onChange={(e) =>
-              updateSiteSettings({ appDownload: { ...app, releaseNotesEn: e.target.value } })
-            }
-            className="w-full rounded-xl border border-white/10 bg-[#0D0D14] p-3 text-xs text-white"
-          />
-        </label>
-
-        <label className="block space-y-1 text-xs text-[#CCCCCC]">
-          <span>Release Notes (Bengali)</span>
-          <textarea
-            rows={2}
-            value={app.releaseNotesBn}
-            onChange={(e) =>
-              updateSiteSettings({ appDownload: { ...app, releaseNotesBn: e.target.value } })
-            }
-            className="w-full rounded-xl border border-white/10 bg-[#0D0D14] p-3 text-xs text-white"
-          />
-        </label>
-      </div>
-
-      {/* Homepage Section Toggles */}
-      <div className="space-y-3 rounded-2xl border border-white/10 bg-[#15151D] p-5 sm:p-6">
-        <h2 className="text-lg font-semibold text-white">Homepage Sections</h2>
+      {/* Homepage Sections */}
+      <div className="space-y-2.5 rounded-2xl border border-white/[0.08] bg-[#0D1324] p-5">
+        <h3 className="text-sm font-semibold text-white">Homepage Sections</h3>
         {toggles.map((item) => (
           <label
             key={item.key}
-            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl bg-[#0D0D14] px-4 py-3 text-sm text-white"
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl bg-[#070B16] px-4 py-3 text-sm text-white"
           >
-            <span className="min-w-0">{item.label}</span>
+            <span>{item.label}</span>
             <input
               type="checkbox"
               checked={Boolean(siteSettings[item.key])}
               onChange={(e) => updateSiteSettings({ [item.key]: e.target.checked })}
-              className="h-4 w-4 shrink-0 accent-[#ED073B]"
+              className="h-4 w-4 shrink-0 accent-[#FF1E42]"
             />
           </label>
         ))}
+      </div>
+
+      {/* Age Gate & Consent */}
+      <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#0D1324] p-5">
+        <h3 className="text-sm font-semibold text-white">Age Verification & Upload Policy</h3>
+        <label className="flex cursor-pointer items-center justify-between rounded-xl bg-[#070B16] px-4 py-3 text-sm text-white">
+          <span>Enable 18+ Age Confirmation Screen</span>
+          <input
+            type="checkbox"
+            checked={siteSettings.ageGateEnabled}
+            onChange={(e) => updateSiteSettings({ ageGateEnabled: e.target.checked })}
+            className="h-4 w-4 accent-[#FF1E42]"
+          />
+        </label>
+        <label className="flex cursor-pointer items-center justify-between rounded-xl bg-[#070B16] px-4 py-3 text-sm text-white">
+          <span>Require Consent Declaration on Upload</span>
+          <input
+            type="checkbox"
+            checked={siteSettings.requireConsentDeclaration}
+            onChange={(e) => updateSiteSettings({ requireConsentDeclaration: e.target.checked })}
+            className="h-4 w-4 accent-[#FF1E42]"
+          />
+        </label>
+      </div>
+
+      {/* Security Summary */}
+      <div className="space-y-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.06] p-5">
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
+          <ShieldCheck className="h-4 w-4 text-emerald-400" />
+          Security & Privacy Safeguards
+        </h3>
+        <ul className="space-y-1.5 text-xs text-[#CBD5E1]">
+          <li>• Authorized administrator credentials remain strictly server-side only.</li>
+          <li>• Sessions use HTTP-only cookies stored as SHA-256 hashes in Cloudflare D1.</li>
+          <li>• Passwords are salted and hashed with PBKDF2-SHA256 (100,000 iterations).</li>
+          <li>• The 11 platform advertisement URLs are locked on the backend and cannot be edited.</li>
+        </ul>
       </div>
     </div>
   );

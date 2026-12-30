@@ -39,10 +39,13 @@ export const API_CONFIG = {
     },
 
     // Public catalog & user interactions
+    settings: '/api/settings',
+    media: (id: string) => `/api/media/${encodeURIComponent(id)}`,
     videos: {
       list: '/api/videos',
       create: '/api/videos',
       detail: (id: string) => `/api/videos/${encodeURIComponent(id)}`,
+      parts: (id: string) => `/api/videos/${encodeURIComponent(id)}/parts`,
       ads: (id: string) => `/api/videos/${encodeURIComponent(id)}/ads`,
       streamToken: (id: string) => `/api/videos/${encodeURIComponent(id)}/stream-token`,
       like: (id: string) => `/api/videos/${encodeURIComponent(id)}/like`,
@@ -67,9 +70,28 @@ export const API_CONFIG = {
     // Admin routes (strictly require backend-verified role === 'admin')
     admin: {
       overview: '/api/admin/overview',
+      status: '/api/admin/status',
+      storage: '/api/admin/storage',
+      mediaInit: '/api/admin/media/init',
+      mediaChunk: (id: string, index: number) =>
+        `/api/admin/media/${encodeURIComponent(id)}/chunk/${index}`,
+      mediaComplete: (id: string) => `/api/admin/media/${encodeURIComponent(id)}/complete`,
+      mediaDelete: (id: string, force = false) =>
+        `/api/admin/media/${encodeURIComponent(id)}${force ? '?force=1' : ''}`,
+      videos: '/api/admin/videos',
+      video: (id: string) => `/api/admin/videos/${encodeURIComponent(id)}`,
       users: '/api/admin/users',
       updateUserStatus: (id: string) => `/api/admin/users/${encodeURIComponent(id)}/status`,
+      updateUserUploadPermission: (id: string) =>
+        `/api/admin/users/${encodeURIComponent(id)}/upload-permission`,
+      userVideos: (id: string) => `/api/admin/users/${encodeURIComponent(id)}/videos`,
       ads: '/api/admin/ads',
+      adsSummary: '/api/admin/ads/summary',
+      banners: '/api/admin/banners',
+      banner: (id: string) => `/api/admin/banners/${encodeURIComponent(id)}`,
+      settings: '/api/admin/settings',
+      databaseStatus: '/api/admin/database-status',
+      databaseVerify: '/api/admin/database-verify',
     },
   },
 } as const;

@@ -17,10 +17,19 @@ import { useLanguage } from '../context/LanguageContext';
 import { formatCurrencyBdt, formatDuration, getRemainingMinutes } from '../utils/format';
 import type { AdUnlockSession, VideoItem } from '../types';
 
+export interface VideoPlaybackPart {
+  id: string;
+  partNumber: number;
+  title: string;
+  streamUrl: string;
+  mimeType?: string;
+}
+
 interface VideoPlayerProps {
   video: VideoItem;
   isUnlocked: boolean;
   unlockSession?: AdUnlockSession;
+  parts?: VideoPlaybackPart[];
   onRequestUnlock: () => void;
   onRequestPurchase: () => void;
 }
@@ -35,6 +44,7 @@ export function VideoPlayer({
   video,
   isUnlocked,
   unlockSession,
+  parts = [],
   onRequestUnlock,
   onRequestPurchase,
 }: VideoPlayerProps) {
@@ -45,8 +55,14 @@ export function VideoPlayer({
   const [captionsOn, setCaptionsOn] = useState(true);
   const [quality, setQuality] = useState(video.qualityOptions[0] ?? '1080p HD');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [activePartIndex, setActivePartIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const safeParts = parts.filter(
+    (p) => typeof p.streamUrl === 'string' && /^\/api\/media\/[A-Za-z0-9_-]+$/.test(p.streamUrl)
+  );
+  const activePart = safeParts[activePartIndex] ?? safeParts[0];
 
   const title = lang === 'bn' ? video.titleBn : video.titleEn;
   const remainingMins = getRemainingMinutes(unlockSession?.unlockedUntil);
@@ -54,6 +70,7 @@ export function VideoPlayer({
   useEffect(() => {
     setPlaying(false);
     setProgress(12);
+    setActivePartIndex(0);
     setQuality(video.qualityOptions[0] ?? '1080p HD');
   }, [video.id, video.qualityOptions]);
 
@@ -97,6 +114,47 @@ export function VideoPlayer({
   };
 
   const elapsedSec = Math.round((progress / 100) * video.durationSec);
+
+  if (isUnlocked && activePart) {
+    return (
+      <div className="space-y-3">
+        <div className="overflow-hidden rounded-3xl border border-white/10 bg-[#050507] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+          <div className="relative aspect-video w-full bg-black">
+            <video
+              key={activePart.id}
+              controls
+              playsInline
+              preload="metadata"
+              poster={video.thumbnailUrl || undefined}
+              src={activePart.streamUrl}
+              className="h-full w-full bg-black object-contain"
+            />
+          </div>
+        </div>
+        {safeParts.length > 1 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {safeParts.map((part, idx) => {
+              const selected = idx === activePartIndex;
+              return (
+                <button
+                  key={part.id}
+                  type="button"
+                  onClick={() => setActivePartIndex(idx)}
+                  className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    selected
+                      ? 'bg-gradient-to-r from-[#D90429] to-[#FF1E42] text-white'
+                      : 'border border-white/10 bg-[#15151D] text-[#CBD5E1] hover:border-white/25 hover:text-white'
+                  }`}
+                >
+                  {part.title || `Part ${part.partNumber}`}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

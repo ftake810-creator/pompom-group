@@ -19,7 +19,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { usePlatform } from '../context/PlatformContext';
 import { AdUnlockModal } from '../video/AdUnlockModal';
 import { VideoCard } from '../video/VideoCard';
-import { VideoPlayer } from '../video/VideoPlayer';
+import { VideoPlayer, type VideoPlaybackPart } from '../video/VideoPlayer';
 import { API_CONFIG } from '../services/apiConfig';
 import { apiRequest } from '../services/apiClient';
 import { ADS_PER_VIDEO, selectConsistentAdUrlsForVideo } from '../utils/adPool';
@@ -59,13 +59,36 @@ export function VideoDetailsPage() {
   const [reportReason, setReportReason] = useState<ContentReport['reason']>('safety');
   const [reportDetails, setReportDetails] = useState('');
   const [fetchedAdUrls, setFetchedAdUrls] = useState<string[] | null>(null);
+  const [videoParts, setVideoParts] = useState<VideoPlaybackPart[]>([]);
 
   useEffect(() => {
     if (video) {
       recordWatchHistory(video.id);
     }
     setFetchedAdUrls(null);
+    setVideoParts([]);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [video?.id]);
+
+  // Fetch uploaded video parts (if any) from the Cloudflare Worker D1 backend.
+  useEffect(() => {
+    if (!video) return;
+    let cancelled = false;
+    void apiRequest<{ parts?: VideoPlaybackPart[] }>(API_CONFIG.endpoints.videos.parts(video.id), {
+      method: 'GET',
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (Array.isArray(res?.parts)) {
+          setVideoParts(res.parts);
+        }
+      })
+      .catch(() => {
+        // Keep demo preview player when offline or when no uploaded parts exist
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [video?.id]);
 
   // Fetch the video's persisted 5 unique ad URLs from D1 Worker (keeps existing local fallback if offline).
@@ -230,6 +253,7 @@ export function VideoDetailsPage() {
           video={video}
           isUnlocked={isUnlocked}
           unlockSession={unlockSession}
+          parts={videoParts}
           onRequestUnlock={() => setUnlockModalOpen(true)}
           onRequestPurchase={() => navigate(`/purchase/${video.id}`)}
         />

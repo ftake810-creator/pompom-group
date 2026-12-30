@@ -765,4 +765,300 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(sessionBody.unlockedUntil).toBe(lastUnlockedUntil ?? null);
     expect(sessionBody.verificationMode).toBe('link_visit');
   });
+
+  it('supports Admin Panel storage, chunked video upload + Range streaming, multi-part videos, locked ads, user upload permissions, banners, settings, and DB status', async () => {
+    const { db, raw } = createSqliteD1Adapter(schemaSql);
+    const adminEmail = 'admin-panel-test@test.local';
+    const env: WorkerEnv = {
+      DB: db,
+      ADMIN_EMAIL: adminEmail,
+      ADMIN_PASSWORD: 'AdminPanelPassword#1',
+      ADMIN_NAME: 'Panel Owner',
+    };
+
+    // Log in as authorized admin
+    const adminLogin = await apiCall(env, '/api/auth/login', {
+      method: 'POST',
+      body: { method: 'email', identifier: adminEmail, password: 'AdminPanelPassword#1' },
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminCookie = extractSessionCookie(adminLogin);
+    expect(adminCookie).toBeTruthy();
+
+    // Register a normal user to verify RBAC + canUpload toggle
+    const userReg = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Regular Member',
+        email: 'member@example.com',
+        mobile: '+8801722334455',
+        password: 'MemberPassword123',
+        confirmPassword: 'MemberPassword123',
+      },
+    });
+    expect(userReg.status).toBe(201);
+    const userCookie = extractSessionCookie(userReg);
+    const userId = ((await userReg.json()) as { user: { id: string } }).user.id;
+
+    // Normal user is denied across all new admin routes
+    for (const protectedPath of [
+      '/api/admin/status',
+      '/api/admin/storage',
+      '/api/admin/videos',
+      '/api/admin/ads/summary',
+      '/api/admin/banners',
+      '/api/admin/settings',
+      '/api/admin/database-status',
+    ]) {
+      expect((await apiCall(env, protectedPath, { cookie: userCookie })).status).toBe(403);
+    }
+
+    // Helper for chunked binary upload (init -> PUT chunk -> complete)
+    async function uploadBinary(
+      assetType: 'video' | 'thumbnail' | 'banner' | 'logo',
+      fileName: string,
+      mimeType: string,
+      bytes: Uint8Array
+    ) {
+      const initRes = await apiCall(env, '/api/admin/media/init', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { assetType, fileName, mimeType, sizeBytes: bytes.byteLength },
+      });
+      expect(initRes.status).toBe(201);
+      const init = (await initRes.json()) as { assetId: string; url: string };
+
+      const chunkReq = new Request(
+        `https://pompomgroup.example/api/admin/media/${init.assetId}/chunk/0`,
+        {
+          method: 'PUT',
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            Cookie: adminCookie!,
+            'Content-Type': 'application/octet-stream',
+          },
+          body: bytes,
+        }
+      );
+      const chunkRes = await handleApiRequest(chunkReq, env);
+      expect(chunkRes.status).toBe(200);
+
+      const completeRes = await apiCall(env, `/api/admin/media/${init.assetId}/complete`, {
+        method: 'POST',
+        cookie: adminCookie,
+      });
+      expect(completeRes.status).toBe(200);
+      return init;
+    }
+
+    // 1. Upload thumbnail + 2 video parts via real chunked D1 storage
+    const thumbBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const part1Bytes = new Uint8Array(Array.from({ length: 64 }, (_, i) => i));
+    const part2Bytes = new Uint8Array(Array.from({ length: 32 }, (_, i) => 100 + i));
+
+    const thumb = await uploadBinary('thumbnail', 'cover.png', 'image/png', thumbBytes);
+    const part1 = await uploadBinary('video', 'episode-1.mp4', 'video/mp4', part1Bytes);
+    const part2 = await uploadBinary('video', 'episode-2.mp4', 'video/mp4', part2Bytes);
+
+    // 2. Verify HTTP Range 206 streaming works on /api/media/:id
+    const rangeReq = new Request(`https://pompomgroup.example${part1.url}`, {
+      method: 'GET',
+      headers: { Range: 'bytes=10-19' },
+    });
+    const rangeRes = await handleApiRequest(rangeReq, env);
+    expect(rangeRes.status).toBe(206);
+    expect(rangeRes.headers.get('content-range')).toBe('bytes 10-19/64');
+    const slice = new Uint8Array(await rangeRes.arrayBuffer());
+    expect(Array.from(slice)).toEqual(Array.from(part1Bytes.slice(10, 20)));
+
+    // 3. Create video as admin with 2 uploaded parts and immediate publish
+    const createRes = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        titleEn: 'Admin Multi-Part Release',
+        titleBn: 'অ্যাডমিন মাল্টি-পার্ট',
+        categorySlug: 'entertainment',
+        accessType: 'ad_gated',
+        consentDeclared: true,
+        publishStatus: 'approved',
+        thumbnailAssetId: thumb.assetId,
+        parts: [
+          { partNumber: 1, title: 'Part 1', mediaAssetId: part1.assetId },
+          { partNumber: 2, title: 'Part 2', mediaAssetId: part2.assetId },
+        ],
+      },
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      video: { id: string; status: string; assignedAdUrls: string[] };
+    };
+    expect(created.video.status).toBe('approved');
+    expect(created.video.assignedAdUrls.length).toBe(5);
+    expect(new Set(created.video.assignedAdUrls).size).toBe(5);
+
+    const beforeEditAds = (
+      raw
+        .query(`SELECT assigned_ad_urls_json FROM videos WHERE id = ?`)
+        .get(created.video.id) as { assigned_ad_urls_json: string }
+    ).assigned_ad_urls_json;
+
+    // Public parts endpoint returns both uploaded parts
+    const partsRes = await apiCall(env, `/api/videos/${created.video.id}/parts`);
+    expect(partsRes.status).toBe(200);
+    const partsData = (await partsRes.json()) as { parts: Array<{ partNumber: number; streamUrl: string }> };
+    expect(partsData.parts.length).toBe(2);
+    expect(partsData.parts[0].streamUrl).toBe(`/api/media/${part1.assetId}`);
+
+    // Admin edit video preserves assigned_ad_urls_json untouched
+    const editRes = await apiCall(env, `/api/admin/videos/${created.video.id}`, {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { titleEn: 'Updated Release Title', status: 'pending' },
+    });
+    expect(editRes.status).toBe(200);
+    const afterEditRow = raw
+      .query(`SELECT title_en, status, assigned_ad_urls_json FROM videos WHERE id = ?`)
+      .get(created.video.id) as { title_en: string; status: string; assigned_ad_urls_json: string };
+    expect(afterEditRow.title_en).toBe('Updated Release Title');
+    expect(afterEditRow.status).toBe('pending');
+    expect(afterEditRow.assigned_ad_urls_json).toBe(beforeEditAds);
+
+    // 4. Storage reflects actual bytes (8 + 64 + 32 = 104 bytes)
+    const storageRes = await apiCall(env, '/api/admin/storage', { cookie: adminCookie });
+    expect(storageRes.status).toBe(200);
+    const storage = (await storageRes.json()) as {
+      summary: { usedBytes: number; videoBytes: number; thumbnailBytes: number };
+      assets: Array<{ id: string; inUse: boolean }>;
+    };
+    expect(storage.summary.usedBytes).toBe(104);
+    expect(storage.summary.videoBytes).toBe(96);
+    expect(storage.summary.thumbnailBytes).toBe(8);
+    expect(storage.assets.every((a) => a.inUse)).toBe(true);
+
+    // 5. Locked ad pool summary leaks zero raw URLs, and mutation methods return 403 AD_POOL_LOCKED
+    const adsSummaryRes = await apiCall(env, '/api/admin/ads/summary', { cookie: adminCookie });
+    expect(adsSummaryRes.status).toBe(200);
+    const adsSummaryText = await adsSummaryRes.text();
+    expect(adsSummaryText).not.toContain('arwf.org');
+    expect(adsSummaryText).not.toContain('auctionr.org');
+    expect(adsSummaryText).not.toContain('asiafilm.org');
+    const adsSummary = JSON.parse(adsSummaryText) as { locked: boolean; totalSlots: number; adsPerVideo: number };
+    expect(adsSummary.locked).toBe(true);
+    expect(adsSummary.totalSlots).toBe(11);
+    expect(adsSummary.adsPerVideo).toBe(5);
+
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+      const lockRes = await apiCall(env, '/api/admin/ads', {
+        method,
+        cookie: adminCookie,
+        body: { targetUrl: 'https://evil.example' },
+      });
+      expect(lockRes.status).toBe(403);
+      const lockBody = (await lockRes.json()) as { code: string };
+      expect(lockBody.code).toBe('AD_POOL_LOCKED');
+    }
+
+    // 6. Toggle normal user's upload permission OFF -> blocks POST /api/videos with 403
+    const toggleOffRes = await apiCall(env, `/api/admin/users/${userId}/upload-permission`, {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { canUpload: false },
+    });
+    expect(toggleOffRes.status).toBe(200);
+
+    const blockedUpload = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      cookie: userCookie,
+      body: { titleEn: 'Should Be Blocked', consentDeclared: true },
+    });
+    expect(blockedUpload.status).toBe(403);
+
+    // Toggle back ON and check user videos list
+    const toggleOnRes = await apiCall(env, `/api/admin/users/${userId}/upload-permission`, {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { canUpload: true },
+    });
+    expect(toggleOnRes.status).toBe(200);
+    const allowedUpload = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      cookie: userCookie,
+      body: { titleEn: 'User Video', consentDeclared: true, publishStatus: 'approved' },
+    });
+    expect(allowedUpload.status).toBe(201);
+    const allowedData = (await allowedUpload.json()) as { video: { status: string } };
+    expect(allowedData.video.status).toBe('pending'); // normal users cannot bypass pending review
+
+    const userVideosRes = await apiCall(env, `/api/admin/users/${userId}/videos`, {
+      cookie: adminCookie,
+    });
+    expect(userVideosRes.status).toBe(200);
+    const userVideosData = (await userVideosRes.json()) as { videos: Array<{ titleEn: string }> };
+    expect(userVideosData.videos.some((v) => v.titleEn === 'User Video')).toBe(true);
+
+    // 7. Banner CRUD & Settings persistence + public /api/settings
+    const bannerImg = await uploadBinary('banner', 'hero.png', 'image/png', thumbBytes);
+    const saveBannerRes = await apiCall(env, '/api/admin/banners', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { titleEn: 'Hero Banner 1', imageAssetId: bannerImg.assetId, linkTo: '/browse' },
+    });
+    expect(saveBannerRes.status).toBe(201);
+    const bannerId = ((await saveBannerRes.json()) as { id: string }).id;
+
+    const listBannersRes = await apiCall(env, '/api/admin/banners', { cookie: adminCookie });
+    expect(listBannersRes.status).toBe(200);
+    expect(((await listBannersRes.json()) as { banners: unknown[] }).banners.length).toBe(1);
+
+    const delBannerRes = await apiCall(env, `/api/admin/banners/${bannerId}`, {
+      method: 'DELETE',
+      cookie: adminCookie,
+    });
+    expect(delBannerRes.status).toBe(200);
+
+    const patchSettingsRes = await apiCall(env, '/api/admin/settings', {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { settings: { siteName: 'POM POM GROUP', ageGateEnabled: true } },
+    });
+    expect(patchSettingsRes.status).toBe(200);
+
+    const publicSettingsRes = await apiCall(env, '/api/settings');
+    expect(publicSettingsRes.status).toBe(200);
+    const publicSettings = (await publicSettingsRes.json()) as {
+      settings: { siteName: string; ageGateEnabled: boolean };
+    };
+    expect(publicSettings.settings.siteName).toBe('POM POM GROUP');
+    expect(publicSettings.settings.ageGateEnabled).toBe(true);
+
+    // 8. Database status & verify schema
+    const dbStatusRes = await apiCall(env, '/api/admin/database-status', { cookie: adminCookie });
+    expect(dbStatusRes.status).toBe(200);
+    const dbStatus = (await dbStatusRes.json()) as { schemaReady: boolean; tables: Array<{ name: string; exists: boolean }> };
+    expect(dbStatus.schemaReady).toBe(true);
+    expect(dbStatus.tables.some((t) => t.name === 'media_assets' && t.exists)).toBe(true);
+    expect(dbStatus.tables.some((t) => t.name === 'video_parts' && t.exists)).toBe(true);
+
+    const dbVerifyRes = await apiCall(env, '/api/admin/database-verify', {
+      method: 'POST',
+      cookie: adminCookie,
+    });
+    expect(dbVerifyRes.status).toBe(200);
+    expect(((await dbVerifyRes.json()) as { ok: boolean }).ok).toBe(true);
+
+    // 9. Status dashboard reflects real database counts
+    const statusRes = await apiCall(env, '/api/admin/status', { cookie: adminCookie });
+    expect(statusRes.status).toBe(200);
+    const statusBody = (await statusRes.json()) as { totalUsers: number; totalVideos: number };
+    expect(statusBody.totalUsers).toBe(2);
+    expect(statusBody.totalVideos).toBe(2);
+
+    // 10. Deleting a video removes it cleanly
+    const delVideoRes = await apiCall(env, `/api/admin/videos/${created.video.id}`, {
+      method: 'DELETE',
+      cookie: adminCookie,
+    });
+    expect(delVideoRes.status).toBe(200);
+  });
 });
