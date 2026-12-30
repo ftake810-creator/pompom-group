@@ -7,6 +7,7 @@ import {
   attemptSessionRefresh,
   registerSessionRefreshedHandler,
   registerUnauthorizedHandler,
+  setLastSessionVerifiedAt,
   setSessionToken,
 } from '../services/apiClient';
 import type { UserProfile, UserRole } from '../types';
@@ -138,11 +139,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setSessionToken(data.sessionToken);
         }
         setUser(normalizeServerUser(data.user));
-        lastVerifiedAtRef.current = Date.now();
+        const now = Date.now();
+        lastVerifiedAtRef.current = now;
+        setLastSessionVerifiedAt(now);
         setSessionExpired(false);
         setSessionNotice(null);
       } else {
         setSessionToken(null);
+        setLastSessionVerifiedAt(0);
         setUser(null);
       }
     } catch (err) {
@@ -173,18 +177,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     registerUnauthorizedHandler((code, message) => {
       if (userRef.current) {
         setUser(null);
+        lastVerifiedAtRef.current = 0;
+        setLastSessionVerifiedAt(0);
         setSessionExpired(true);
+        const normalized = (message || '').trim().toLowerCase();
+        const isGenericAuthReq =
+          !normalized || normalized === 'authentication required.' || normalized === 'authentication required';
         setSessionNotice(
-          code === 'SESSION_EXPIRED'
+          code === 'SESSION_EXPIRED' || isGenericAuthReq
             ? 'Your session has expired. Please sign in again.'
-            : message || 'Your session is no longer valid. Please sign in again.'
+            : message
         );
       }
     });
 
     registerSessionRefreshedHandler((refreshedUser) => {
       setUser(normalizeServerUser(refreshedUser));
-      lastVerifiedAtRef.current = Date.now();
+      const now = Date.now();
+      lastVerifiedAtRef.current = now;
+      setLastSessionVerifiedAt(now);
       setSessionExpired(false);
       setSessionNotice(null);
     });
@@ -200,7 +211,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void checkAdminSetupStatus();
   }, [refreshSession, checkAdminSetupStatus]);
 
-  // Keep active long-lived tabs silently refreshed when the user returns after 15+ minutes
+  // Keep active long-lived tabs silently refreshed on return/reconnect
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return;
@@ -208,8 +219,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (Date.now() - lastVerifiedAtRef.current < 15 * 60 * 1000) return;
       void attemptSessionRefresh();
     };
+    const onOnline = () => {
+      if (!userRef.current) return;
+      if (Date.now() - lastVerifiedAtRef.current < 5 * 60 * 1000) return;
+      void attemptSessionRefresh();
+    };
     document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
+    };
   }, []);
 
   const login = async (creds: LoginCredentials): Promise<AuthResult> => {
@@ -229,7 +249,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       const verifiedUser = normalizeServerUser(data.user);
       setUser(verifiedUser);
-      lastVerifiedAtRef.current = Date.now();
+      const now = Date.now();
+      lastVerifiedAtRef.current = now;
+      setLastSessionVerifiedAt(now);
       setCanClaimAdmin(false);
       setSessionExpired(false);
       setSessionNotice(null);
@@ -263,7 +285,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       const verifiedUser = normalizeServerUser(data.user);
       setUser(verifiedUser);
-      lastVerifiedAtRef.current = Date.now();
+      const now = Date.now();
+      lastVerifiedAtRef.current = now;
+      setLastSessionVerifiedAt(now);
       setSessionExpired(false);
       setSessionNotice(null);
       return { ok: true, role: verifiedUser.role };
@@ -295,7 +319,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       const verifiedUser = normalizeServerUser(data.user);
       setUser(verifiedUser);
-      lastVerifiedAtRef.current = Date.now();
+      const now = Date.now();
+      lastVerifiedAtRef.current = now;
+      setLastSessionVerifiedAt(now);
       setCanClaimAdmin(false);
       setSessionExpired(false);
       setSessionNotice(null);
@@ -318,6 +344,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSessionToken(null);
       setUser(null);
       lastVerifiedAtRef.current = 0;
+      setLastSessionVerifiedAt(0);
       setAuthError(null);
       setSessionExpired(false);
       setSessionNotice(null);

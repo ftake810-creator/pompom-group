@@ -505,8 +505,29 @@ function isHttpsRequest(request: Request): boolean {
   const forwardedProto = (request.headers.get('X-Forwarded-Proto') ?? '').split(',')[0]?.trim().toLowerCase();
   if (forwardedProto === 'https') return true;
   const cfVisitor = request.headers.get('CF-Visitor') ?? '';
-  if (cfVisitor.includes('"https"')) return true;
+  if (/"scheme"\s*:\s*"https"/i.test(cfVisitor)) return true;
   return false;
+}
+
+function isCrossSiteRequest(request: Request, env: WorkerEnv): boolean {
+  const fetchSite = (request.headers.get('Sec-Fetch-Site') ?? '').trim().toLowerCase();
+  if (fetchSite === 'cross-site') return true;
+  if (fetchSite === 'same-origin' || fetchSite === 'same-site' || fetchSite === 'none') {
+    return false;
+  }
+  const origin = request.headers.get('Origin');
+  if (origin) {
+    const reqOrigin = new URL(request.url).origin;
+    const fwdOrigin = getExpectedForwardedOrigin(request);
+    if (origin !== reqOrigin && origin !== fwdOrigin && isOriginAllowed(request, env, origin)) {
+      return true;
+    }
+    if (origin === reqOrigin || origin === fwdOrigin) {
+      return false;
+    }
+  }
+  // Default to cross-site compatible cookie flags on HTTPS when Fetch Metadata is absent
+  return true;
 }
 
 function getExpectedForwardedOrigin(request: Request): string | null {
@@ -576,22 +597,37 @@ function verifyCsrf(request: Request, env: WorkerEnv): boolean {
   return isOriginAllowed(request, env, origin);
 }
 
-function buildSessionCookie(request: Request, rawToken: string, maxAgeSeconds: number): string {
+function buildSessionCookie(
+  request: Request,
+  rawToken: string,
+  maxAgeSeconds: number,
+  env?: WorkerEnv
+): string {
   const isHttps = isHttpsRequest(request);
   if (isHttps) {
+    const crossSite = env ? isCrossSiteRequest(request, env) : true;
+    if (crossSite) {
+      return `${SESSION_COOKIE_NAME}=${encodeURIComponent(
+        rawToken
+      )}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`;
+    }
     return `${SESSION_COOKIE_NAME}=${encodeURIComponent(
       rawToken
-    )}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`;
+    )}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
   }
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(
     rawToken
   )}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
 }
 
-function buildClearCookie(request: Request): string {
+function buildClearCookie(request: Request, env?: WorkerEnv): string {
   const isHttps = isHttpsRequest(request);
   if (isHttps) {
-    return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`;
+    const crossSite = env ? isCrossSiteRequest(request, env) : true;
+    if (crossSite) {
+      return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`;
+    }
+    return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
   }
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
@@ -1152,7 +1188,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     const userPayload = await toPublicUser(env, row);
     return jsonResponse(
       { user: userPayload, sessionToken: rawToken, expiresAt },
-      { status: 201, headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
+      { status: 201, headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS, env) }
     );
   }
 
@@ -1236,7 +1272,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     const userPayload = await toPublicUser(env, row);
     return jsonResponse(
       { user: userPayload, sessionToken: rawToken, expiresAt },
-      { status: 201, headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
+      { status: 201, headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS, env) }
     );
   }
 
@@ -1330,7 +1366,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       const userPayload = await toPublicUser(env, adminRow);
       return jsonResponse(
         { user: userPayload, sessionToken: rawToken, expiresAt },
-        { headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
+        { headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS, env) }
       );
     }
 
@@ -1363,7 +1399,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     const userPayload = await toPublicUser(env, row);
     return jsonResponse(
       { user: userPayload, sessionToken: rawToken, expiresAt },
-      { headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
+      { headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS, env) }
     );
   }
 
@@ -1386,20 +1422,18 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
         {
           status: 401,
           headers: cors,
-          setCookie: hasCookieToken ? buildClearCookie(request) : undefined,
+          setCookie: hasCookieToken ? buildClearCookie(request, env) : undefined,
         }
       );
     }
-    const { expiresAt, extended } = await maybeExtendSession(env, session);
+    const { expiresAt } = await maybeExtendSession(env, session);
     const userPayload = await toPublicUser(env, session.user);
+    // Always re-emit the cookie with the current request's SameSite policy so older cookies upgrade seamlessly
     return jsonResponse(
       { user: userPayload, sessionToken: session.rawToken, expiresAt },
       {
         headers: cors,
-        setCookie:
-          extended || !hasCookieToken
-            ? buildSessionCookie(request, session.rawToken, SESSION_TTL_SECONDS)
-            : undefined,
+        setCookie: buildSessionCookie(request, session.rawToken, SESSION_TTL_SECONDS, env),
       }
     );
   }
@@ -1420,7 +1454,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
         {
           status: 401,
           headers: cors,
-          setCookie: hasCookieToken ? buildClearCookie(request) : undefined,
+          setCookie: hasCookieToken ? buildClearCookie(request, env) : undefined,
         }
       );
     }
@@ -1430,7 +1464,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       { user: userPayload, sessionToken: session.rawToken, expiresAt, refreshed: true },
       {
         headers: cors,
-        setCookie: buildSessionCookie(request, session.rawToken, SESSION_TTL_SECONDS),
+        setCookie: buildSessionCookie(request, session.rawToken, SESSION_TTL_SECONDS, env),
       }
     );
   }
@@ -1447,7 +1481,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     }
     return jsonResponse(
       { ok: true },
-      { headers: cors, setCookie: buildClearCookie(request) }
+      { headers: cors, setCookie: buildClearCookie(request, env) }
     );
   }
 
@@ -1456,7 +1490,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   // ---------------------------------------------------------------------------
   if (path === '/api/user/profile' && method === 'PATCH') {
     const user = await getAuthenticatedUser(env, request);
-    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    if (!user) return authFailedResponse(request, cors);
 
     const body = await readJsonBody<{ fullName?: string; mobile?: string }>(request);
     const nextName = (body?.fullName ?? user.full_name).trim();
@@ -1495,7 +1529,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
 
   if (path === '/api/user/library' && method === 'GET') {
     const user = await getAuthenticatedUser(env, request);
-    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    if (!user) return authFailedResponse(request, cors);
 
     const [likesRes, savedRes, historyRes, subsRes] = await Promise.all([
       env.DB.prepare(`SELECT video_id FROM likes WHERE user_id = ?`).bind(user.id).all<{ video_id: string }>(),
@@ -1519,7 +1553,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   const likeMatch = path.match(/^\/api\/videos\/([^/]+)\/like$/);
   if (likeMatch && method === 'POST') {
     const user = await getAuthenticatedUser(env, request);
-    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    if (!user) return authFailedResponse(request, cors);
     const videoId = decodeURIComponent(likeMatch[1]);
 
     const existing = await env.DB.prepare(`SELECT id FROM likes WHERE user_id = ? AND video_id = ? LIMIT 1`)
@@ -1543,7 +1577,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   const saveMatch = path.match(/^\/api\/videos\/([^/]+)\/save$/);
   if (saveMatch && method === 'POST') {
     const user = await getAuthenticatedUser(env, request);
-    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    if (!user) return authFailedResponse(request, cors);
     const videoId = decodeURIComponent(saveMatch[1]);
 
     const existing = await env.DB.prepare(
@@ -1567,7 +1601,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   const historyMatch = path.match(/^\/api\/videos\/([^/]+)\/history$/);
   if (historyMatch && method === 'POST') {
     const user = await getAuthenticatedUser(env, request);
-    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    if (!user) return authFailedResponse(request, cors);
     const videoId = decodeURIComponent(historyMatch[1]);
 
     await env.DB.prepare(
@@ -1584,7 +1618,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   const commentMatch = path.match(/^\/api\/videos\/([^/]+)\/comments$/);
   if (commentMatch && method === 'POST') {
     const user = await getAuthenticatedUser(env, request);
-    if (!user) return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    if (!user) return authFailedResponse(request, cors);
     const videoId = decodeURIComponent(commentMatch[1]);
     const body = await readJsonBody<{ content?: string }>(request);
     const content = (body?.content ?? '').trim();
@@ -2038,8 +2072,8 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       return jsonResponse({ error: 'Invalid chunk index.' }, { status: 400, headers: cors });
     }
 
-    const buf = new Uint8Array(await request.arrayBuffer());
-    if (buf.byteLength === 0 || buf.byteLength > MEDIA_CHUNK_SIZE_BYTES + 4096) {
+    const rawBuf = await request.arrayBuffer();
+    if (rawBuf.byteLength === 0 || rawBuf.byteLength > MEDIA_CHUNK_SIZE_BYTES + 4096) {
       return jsonResponse({ error: 'Invalid chunk size.' }, { status: 400, headers: cors });
     }
 
@@ -2048,7 +2082,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
        VALUES (?, ?, ?, ?)
        ON CONFLICT(asset_id, chunk_index) DO UPDATE SET data = excluded.data, size_bytes = excluded.size_bytes`
     )
-      .bind(assetId, chunkIndex, buf, buf.byteLength)
+      .bind(assetId, chunkIndex, rawBuf, rawBuf.byteLength)
       .run();
 
     const countRow = await env.DB.prepare(
@@ -2100,6 +2134,22 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     }
     if (!isAdminUser && asset.owner_user_id !== user.id) {
       return jsonResponse({ error: 'Access Denied.' }, { status: 403, headers: cors });
+    }
+    if (asset.status === 'ready') {
+      return jsonResponse(
+        {
+          asset: {
+            id: asset.id,
+            assetType: asset.asset_type,
+            fileName: asset.file_name,
+            mimeType: asset.mime_type,
+            sizeBytes: Number(asset.size_bytes ?? 0),
+            storageBackend: asset.storage_backend,
+            url: `/api/media/${encodeURIComponent(asset.id)}`,
+          },
+        },
+        { headers: cors }
+      );
     }
 
     const chunksStats = await env.DB.prepare(
@@ -3397,18 +3447,18 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
         return jsonResponse({ error: 'Invalid chunk index.' }, { status: 400, headers: cors });
       }
 
-      const buf = new Uint8Array(await request.arrayBuffer());
-      if (buf.byteLength === 0 || buf.byteLength > MEDIA_CHUNK_SIZE_BYTES + 4096) {
+      const rawBuf = await request.arrayBuffer();
+      if (rawBuf.byteLength === 0 || rawBuf.byteLength > MEDIA_CHUNK_SIZE_BYTES + 4096) {
         return jsonResponse({ error: 'Invalid chunk size.' }, { status: 400, headers: cors });
       }
 
-      // Store chunk in D1 media_chunks (for both D1 mode and staging before R2 concat if single chunk)
+      // Store chunk in D1 media_chunks (for both D1 mode and staging before R2 concat)
       await env.DB.prepare(
         `INSERT INTO media_chunks (asset_id, chunk_index, data, size_bytes)
          VALUES (?, ?, ?, ?)
          ON CONFLICT(asset_id, chunk_index) DO UPDATE SET data = excluded.data, size_bytes = excluded.size_bytes`
       )
-        .bind(assetId, chunkIndex, buf, buf.byteLength)
+        .bind(assetId, chunkIndex, rawBuf, rawBuf.byteLength)
         .run();
 
       const countRow = await env.DB.prepare(
@@ -3448,6 +3498,22 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
 
       if (!asset) {
         return jsonResponse({ error: 'Upload session not found.' }, { status: 404, headers: cors });
+      }
+      if (asset.status === 'ready') {
+        return jsonResponse(
+          {
+            asset: {
+              id: asset.id,
+              assetType: asset.asset_type,
+              fileName: asset.file_name,
+              mimeType: asset.mime_type,
+              sizeBytes: Number(asset.size_bytes ?? 0),
+              storageBackend: asset.storage_backend,
+              url: `/api/media/${encodeURIComponent(asset.id)}`,
+            },
+          },
+          { headers: cors }
+        );
       }
 
       const chunksStats = await env.DB.prepare(
@@ -4132,7 +4198,19 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       let imageAssetId = body?.imageAssetId ?? null;
       let imageUrl = '';
       if (imageAssetId) {
-        imageUrl = `/api/media/${encodeURIComponent(imageAssetId)}`;
+        const bannerAsset = await env.DB.prepare(
+          `SELECT id, status FROM media_assets WHERE id = ? LIMIT 1`
+        )
+          .bind(imageAssetId)
+          .first<{ id: string; status: string }>();
+        if (!bannerAsset || bannerAsset.status !== 'ready') {
+          return jsonResponse(
+            { error: 'Uploaded banner image was not found or did not finish uploading.' },
+            { status: 400, headers: cors }
+          );
+        }
+        imageAssetId = bannerAsset.id;
+        imageUrl = `/api/media/${encodeURIComponent(bannerAsset.id)}`;
       } else if (body?.imageUrl && isSafeRelativeOrHttpUrl(body.imageUrl)) {
         imageUrl = body.imageUrl.trim();
       } else {

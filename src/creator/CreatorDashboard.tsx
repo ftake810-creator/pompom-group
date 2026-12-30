@@ -24,7 +24,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { usePlatform } from '../context/PlatformContext';
 import { API_CONFIG } from '../services/apiConfig';
-import { apiRequest } from '../services/apiClient';
+import { ApiRequestError, apiRequest } from '../services/apiClient';
 import {
   formatBytes,
   uploadMediaFile,
@@ -273,13 +273,13 @@ export function CreatorDashboard() {
         const asset = await uploadMediaFile(
           imageFile,
           'thumbnail',
-          (pct) => setImageProgress(pct),
+          (pct) => setImageProgress(Math.round(pct * 0.9)),
           undefined,
           user.role === 'admin' ? 'admin' : 'creator'
         );
         currentAsset = { id: asset.id, url: asset.url };
         setUploadedAsset(currentAsset);
-        setImageProgress(100);
+        setImageProgress(90);
       }
 
       if (!currentAsset) {
@@ -287,6 +287,7 @@ export function CreatorDashboard() {
       }
 
       setUploadStage('saving');
+      setImageProgress(95);
       const res = await apiRequest<{ ok: boolean; video: { id: string; status: ContentStatus } }>(
         API_CONFIG.endpoints.videos.create,
         {
@@ -314,6 +315,7 @@ export function CreatorDashboard() {
         throw new Error('Post could not be saved to the database. Please try again.');
       }
 
+      setImageProgress(100);
       const isPublished = res.video.status === 'approved';
       await Promise.all([refreshCatalog(), loadMyPosts()]);
 
@@ -341,10 +343,23 @@ export function CreatorDashboard() {
       setVDesc('');
       setVConsent(false);
     } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'DUPLICATE_POST') {
+        await Promise.all([refreshCatalog(), loadMyPosts()]);
+        setUploadSuccess({
+          message: 'This post is already saved in the database. View it under My Posts.',
+          published: vPublishMode === 'approved',
+        });
+        pushToast({
+          variant: 'success',
+          title: 'Post already saved',
+          description: 'Duplicate submission prevented safely.',
+        });
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to save post to the database.';
       setUploadError(
         currentAsset
-          ? `Image uploaded, but database save failed: ${msg}`
+          ? `Image uploaded, but database save failed (your form and image are preserved — click Retry Publish Now): ${msg}`
           : msg
       );
       setFailedUploads((prev) => [
@@ -630,7 +645,7 @@ export function CreatorDashboard() {
                     </div>
                     <p className="text-[11px] text-[#94A3B8]">
                       {uploadStage === 'saving'
-                        ? 'Image uploaded (100%). Saving post to database...'
+                        ? `Image uploaded. Saving post to database (${imageProgress}%)...`
                         : `Uploading image (${imageProgress}%)...`}
                     </p>
                   </div>

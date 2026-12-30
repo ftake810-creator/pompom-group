@@ -97,12 +97,14 @@ export function AuthPage() {
         </p>
       </div>
 
-      {sessionNotice && (
-        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-100">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-          <span>{sessionNotice}</span>
-        </div>
-      )}
+      {sessionNotice &&
+        sessionNotice.trim().toLowerCase() !== 'authentication required.' &&
+        sessionNotice.trim().toLowerCase() !== 'authentication required' && (
+          <div className="flex items-start gap-2.5 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-100">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <span>{sessionNotice}</span>
+          </div>
+        )}
 
       <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-6 shadow-2xl">
         <div className="mb-5 flex border-b border-white/10">

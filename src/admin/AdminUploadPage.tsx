@@ -12,6 +12,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { usePlatform } from '../context/PlatformContext';
 import { adminApi } from '../services/adminApi';
+import { ApiRequestError } from '../services/apiClient';
 import {
   formatBytes,
   uploadMediaFile,
@@ -121,7 +122,7 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
         const asset = await uploadMediaFile(
           imageFile,
           'thumbnail',
-          (pct) => setImageProgress(pct),
+          (pct) => setImageProgress(Math.round(pct * 0.9)),
           controller.signal,
           'admin'
         );
@@ -130,14 +131,15 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
         }
         currentAsset = { id: asset.id, url: asset.url };
         setUploadedAsset(currentAsset);
-        setImageProgress(100);
+        setImageProgress(90);
       }
 
       if (!currentAsset) {
         throw new Error('Image upload did not complete. Please try again.');
       }
 
-      setStageLabel('Publishing post & assigning 5 advertisements...');
+      setStageLabel('Saving post to database & assigning 5 advertisements...');
+      setImageProgress(95);
       const created = await adminApi.createVideo({
         titleEn: titleEn.trim(),
         titleBn: titleBn.trim() || titleEn.trim(),
@@ -160,6 +162,7 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
         throw new Error('Post record was not confirmed by the database. Please retry.');
       }
 
+      setImageProgress(100);
       await refreshCatalog();
       setSuccessMsg(
         `Post "${created.video.titleEn}" ${
@@ -183,10 +186,21 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
       setFeaturedHero(false);
       onPublished?.();
     } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'DUPLICATE_POST') {
+        await refreshCatalog();
+        setSuccessMsg('This post was already saved in the database. Check Manage Posts to view it.');
+        pushToast({
+          variant: 'success',
+          title: 'Post already saved',
+          description: 'Duplicate submission prevented safely.',
+        });
+        onPublished?.();
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Failed to publish post.';
       setErrorMsg(
         currentAsset
-          ? `Image uploaded (100%), but post save failed: ${msg}`
+          ? `Image uploaded, but post save failed (your form and image are preserved — click Retry Publish): ${msg}`
           : msg
       );
       pushToast({ variant: 'error', title: 'Upload failed', description: msg });

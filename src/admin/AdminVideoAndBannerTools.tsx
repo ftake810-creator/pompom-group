@@ -783,6 +783,7 @@ export function AdminBannersPage() {
   const [imageAssetId, setImageAssetId] = useState<string | undefined>();
   const [imageUrl, setImageUrl] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -809,18 +810,22 @@ export function AdminBannersPage() {
     setLinkTo('/browse');
     setImageAssetId(undefined);
     setImageUrl(undefined);
+    setSaveError(null);
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!titleEn.trim()) return;
+    setSaveError(null);
     if (!imageAssetId && !imageUrl) {
-      pushToast({ variant: 'error', title: 'Please upload a banner image from your device.' });
+      const msg = 'Please upload a banner image from your device.';
+      setSaveError(msg);
+      pushToast({ variant: 'error', title: msg });
       return;
     }
     setSaving(true);
     try {
-      await adminApi.saveBanner({
+      const saveRes = await adminApi.saveBanner({
         id: editingId ?? undefined,
         titleEn: titleEn.trim(),
         titleBn: titleBn.trim() || titleEn.trim(),
@@ -832,12 +837,17 @@ export function AdminBannersPage() {
         active: true,
         order: editingId ? banners.find((b) => b.id === editingId)?.order ?? 1 : banners.length + 1,
       });
+      if (!saveRes?.ok || !saveRes?.id) {
+        throw new Error('Banner was not confirmed saved by the database. Please retry.');
+      }
       pushToast({ variant: 'success', title: editingId ? 'Banner updated' : 'Banner published' });
       resetForm();
       void refreshCatalog();
       await load();
     } catch (err) {
-      pushToast({ variant: 'error', title: err instanceof Error ? err.message : 'Failed to save banner.' });
+      const msg = err instanceof Error ? err.message : 'Failed to save banner.';
+      setSaveError(`${msg} Your banner details and uploaded image are preserved — please retry.`);
+      pushToast({ variant: 'error', title: msg });
     } finally {
       setSaving(false);
     }
@@ -929,8 +939,15 @@ export function AdminBannersPage() {
           onUploaded={(asset) => {
             setImageAssetId(asset.id);
             setImageUrl(asset.url);
+            setSaveError(null);
           }}
         />
+
+        {saveError && (
+          <div className="rounded-xl border border-[#FF1E42]/40 bg-[#FF1E42]/10 px-3.5 py-2.5 text-xs text-rose-100">
+            {saveError}
+          </div>
+        )}
 
         <button
           type="submit"

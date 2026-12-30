@@ -28,6 +28,7 @@ export class ApiRequestError extends Error {
  * mobile WebViews, Safari, or cross-site iframes drop cookies on binary PUT requests.
  */
 let inMemorySessionToken: string | null = null;
+let lastSessionVerifiedAt = 0;
 
 export function setSessionToken(token: string | null | undefined): void {
   inMemorySessionToken = typeof token === 'string' && token.trim() ? token.trim() : null;
@@ -35,6 +36,14 @@ export function setSessionToken(token: string | null | undefined): void {
 
 export function getSessionToken(): string | null {
   return inMemorySessionToken;
+}
+
+export function setLastSessionVerifiedAt(ts: number): void {
+  lastSessionVerifiedAt = ts;
+}
+
+export function getLastSessionVerifiedAt(): number {
+  return lastSessionVerifiedAt;
 }
 
 export function buildAuthHeaders(extra?: HeadersInit): Headers {
@@ -107,6 +116,7 @@ export function attemptSessionRefresh(): Promise<RefreshOutcome> {
           setSessionToken(data.sessionToken);
         }
         if (data.user) {
+          lastSessionVerifiedAt = Date.now();
           sessionRefreshedHandler?.(data.user, data.expiresAt);
           return 'refreshed';
         }
@@ -170,8 +180,28 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   const headers = buildAuthHeaders(fetchOptions.headers);
-  if (fetchOptions.body !== undefined && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+  const rawBody = fetchOptions.body;
+  let serializedBody: BodyInit | undefined;
+
+  if (rawBody !== undefined && rawBody !== null) {
+    if (typeof FormData !== 'undefined' && rawBody instanceof FormData) {
+      // Never set Content-Type manually for FormData — browser generates multipart boundary
+      headers.delete('Content-Type');
+      serializedBody = rawBody;
+    } else if (typeof Blob !== 'undefined' && rawBody instanceof Blob) {
+      serializedBody = rawBody;
+    } else if (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) {
+      serializedBody = rawBody as BodyInit;
+    } else if (typeof URLSearchParams !== 'undefined' && rawBody instanceof URLSearchParams) {
+      serializedBody = rawBody;
+    } else if (typeof rawBody === 'string') {
+      serializedBody = rawBody;
+    } else {
+      if (!headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      serializedBody = JSON.stringify(rawBody);
+    }
   }
 
   try {
@@ -182,7 +212,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
         headers,
         credentials: 'include',
         signal: controller.signal,
-        body: fetchOptions.body !== undefined ? JSON.stringify(fetchOptions.body) : undefined,
+        body: serializedBody,
       });
     } catch (fetchErr) {
       if (externalSignal?.aborted) {

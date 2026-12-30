@@ -3,6 +3,7 @@ import {
   apiRequest,
   attemptSessionRefresh,
   buildAuthHeaders,
+  getLastSessionVerifiedAt,
   notifyUnauthorized,
 } from './apiClient';
 
@@ -231,13 +232,14 @@ export async function uploadMediaFile(
   const mimeType = inferMimeType(file, assetType);
   onProgress?.(0, 0, file.size);
 
-  // Proactive session keep-alive before starting multi-chunk uploads
-  if (file.size > 512 * 1024) {
+  // Proactive session keep-alive only when last verification is older than 5 minutes
+  if (file.size > 512 * 1024 && Date.now() - getLastSessionVerifiedAt() > 5 * 60 * 1000) {
     const refreshCheck = await attemptSessionRefresh();
     if (refreshCheck === 'invalid') {
       notifyUnauthorized('SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
       throw new Error('Your session has expired. Please sign in again.');
     }
+    // If refreshCheck === 'unavailable', proceed with active credentials rather than aborting
   }
 
   const init = await apiRequest<{
@@ -267,8 +269,8 @@ export async function uploadMediaFile(
       throw new Error('Upload cancelled.');
     }
 
-    // Keep long uploads seamlessly refreshed every 10 chunks
-    if (i > 0 && i % 10 === 0) {
+    // Keep long uploads seamlessly refreshed every 10 chunks if last check is > 5 minutes old
+    if (i > 0 && i % 10 === 0 && Date.now() - getLastSessionVerifiedAt() > 5 * 60 * 1000) {
       await attemptSessionRefresh();
     }
 

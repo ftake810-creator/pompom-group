@@ -1944,4 +1944,211 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect((await apiCall(env, '/api/auth/session', { cookie: adminCookie })).status).toBe(401);
     expect((await apiCall(env, '/api/auth/session', { bearer: adminData.sessionToken })).status).toBe(401);
   });
+
+  it('enforces adaptive SameSite cookies, idempotent upload completion retries, banner asset validation, sequential uploads, and standardized auth error codes', async () => {
+    const { db, raw } = createSqliteD1Adapter(schemaSql);
+    const adminEmail = 'adaptive-admin@test.local';
+    const env: WorkerEnv = {
+      DB: db,
+      ADMIN_EMAIL: adminEmail,
+      ADMIN_PASSWORD: 'AdaptiveAdminPass#1',
+      ADMIN_NAME: 'Adaptive Owner',
+    };
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+
+    // 1. Register user via same-origin HTTPS -> receives HttpOnly; Secure; SameSite=Lax (no SameSite=None)
+    const regSameOrigin = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      extraHeaders: { 'Sec-Fetch-Site': 'same-origin' },
+      body: {
+        fullName: 'Adaptive Creator',
+        email: 'adaptive-user@example.com',
+        mobile: '+8801744556677',
+        password: 'AdaptiveUserPass#1',
+        confirmPassword: 'AdaptiveUserPass#1',
+      },
+    });
+    expect(regSameOrigin.status).toBe(201);
+    const sameOriginCookieHdr = regSameOrigin.headers.get('set-cookie') ?? '';
+    expect(sameOriginCookieHdr).toContain('HttpOnly');
+    expect(sameOriginCookieHdr).toContain('Secure');
+    expect(sameOriginCookieHdr).toContain('SameSite=Lax');
+    expect(sameOriginCookieHdr).not.toContain('SameSite=None');
+    const userCookie = extractSessionCookie(regSameOrigin)!;
+
+    // 2. Mobile+password login with cross-site Fetch Metadata -> receives SameSite=None; Secure; Partitioned
+    const mobileCrossSite = await apiCall(env, '/api/auth/login', {
+      method: 'POST',
+      extraHeaders: { 'Sec-Fetch-Site': 'cross-site' },
+      body: {
+        method: 'mobile',
+        identifier: '+8801744556677',
+        password: 'AdaptiveUserPass#1',
+      },
+    });
+    expect(mobileCrossSite.status).toBe(200);
+    const crossSiteCookieHdr = mobileCrossSite.headers.get('set-cookie') ?? '';
+    expect(crossSiteCookieHdr).toContain('SameSite=None');
+    expect(crossSiteCookieHdr).toContain('Secure');
+    expect(crossSiteCookieHdr).toContain('Partitioned');
+    const mobileCookie = extractSessionCookie(mobileCrossSite)!;
+
+    // 3. Page refresh (GET /api/auth/session) on same-origin always re-emits upgraded SameSite=Lax cookie
+    const refreshedSession = await apiCall(env, '/api/auth/session', {
+      cookie: mobileCookie,
+      extraHeaders: { 'Sec-Fetch-Site': 'same-origin' },
+    });
+    expect(refreshedSession.status).toBe(200);
+    const upgradedCookieHdr = refreshedSession.headers.get('set-cookie') ?? '';
+    expect(upgradedCookieHdr).toContain('SameSite=Lax');
+    expect(upgradedCookieHdr).toContain('Secure');
+
+    // 4. Standardized AUTH_REQUIRED vs SESSION_EXPIRED on /api/user/* routes
+    const unauthLib = await apiCall(env, '/api/user/library');
+    expect(unauthLib.status).toBe(401);
+    expect(((await unauthLib.json()) as { code: string }).code).toBe('AUTH_REQUIRED');
+
+    const expiredProfile = await apiCall(env, '/api/user/profile', {
+      method: 'PATCH',
+      bearer: 'expired-or-revoked-token-xyz',
+      body: { fullName: 'Nope', mobile: '+8801744556677' },
+    });
+    expect(expiredProfile.status).toBe(401);
+    expect(((await expiredProfile.json()) as { code: string }).code).toBe('SESSION_EXPIRED');
+
+    // 5. Multiple sequential image uploads + idempotent /complete retry (creator scope)
+    const uploadedIds: string[] = [];
+    for (let idx = 0; idx < 2; idx++) {
+      const init = await apiCall(env, '/api/media/init', {
+        method: 'POST',
+        cookie: userCookie,
+        body: {
+          assetType: 'thumbnail',
+          fileName: `seq-${idx}.png`,
+          mimeType: 'image/png',
+          sizeBytes: pngBytes.byteLength,
+        },
+      });
+      expect(init.status).toBe(201);
+      const { assetId } = (await init.json()) as { assetId: string };
+
+      const chunkRes = await handleApiRequest(
+        new Request(`https://pompomgroup.example/api/media/${assetId}/chunk/0`, {
+          method: 'PUT',
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            Cookie: userCookie,
+            'Content-Type': 'application/octet-stream',
+          },
+          body: pngBytes,
+        }),
+        env
+      );
+      expect(chunkRes.status).toBe(200);
+
+      // Complete twice to verify idempotent retry after simulated dropped response
+      const complete1 = await apiCall(env, `/api/media/${assetId}/complete`, {
+        method: 'POST',
+        cookie: userCookie,
+      });
+      expect(complete1.status).toBe(200);
+      const complete2 = await apiCall(env, `/api/media/${assetId}/complete`, {
+        method: 'POST',
+        cookie: userCookie,
+      });
+      expect(complete2.status).toBe(200);
+      expect(((await complete2.json()) as { asset: { id: string } }).asset.id).toBe(assetId);
+      uploadedIds.push(assetId);
+    }
+
+    // Publish first uploaded image post and confirm it is publicly visible
+    const postRes = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      cookie: userCookie,
+      body: {
+        titleEn: 'Sequential Upload Post',
+        categorySlug: 'entertainment',
+        creatorName: 'Adaptive Creator',
+        thumbnailAssetId: uploadedIds[0],
+        consentDeclared: true,
+        publishStatus: 'approved',
+      },
+    });
+    expect(postRes.status).toBe(201);
+    const pubList = (await (await apiCall(env, '/api/videos')).json()) as {
+      videos: Array<{ titleEn: string }>;
+    };
+    expect(pubList.videos.some((v) => v.titleEn === 'Sequential Upload Post')).toBe(true);
+
+    // 6. Admin login, idempotent admin /complete retry, and banner asset readiness check
+    const adminLogin = await apiCall(env, '/api/auth/login', {
+      method: 'POST',
+      extraHeaders: { 'Sec-Fetch-Site': 'same-origin' },
+      body: { method: 'email', identifier: adminEmail, password: 'AdaptiveAdminPass#1' },
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminCookie = extractSessionCookie(adminLogin)!;
+
+    // Missing imageAssetId must be rejected with 400
+    const badBanner = await apiCall(env, '/api/admin/banners', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { titleEn: 'Broken Banner', imageAssetId: 'nonexistent-asset-id', linkTo: '/browse' },
+    });
+    expect(badBanner.status).toBe(400);
+
+    // Unready ('uploading') imageAssetId must be rejected with 400
+    const unreadyInit = await apiCall(env, '/api/admin/media/init', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        assetType: 'banner',
+        fileName: 'unready.png',
+        mimeType: 'image/png',
+        sizeBytes: pngBytes.byteLength,
+      },
+    });
+    expect(unreadyInit.status).toBe(201);
+    const unreadyId = ((await unreadyInit.json()) as { assetId: string }).assetId;
+    const unreadyBanner = await apiCall(env, '/api/admin/banners', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { titleEn: 'Unready Banner', imageAssetId: unreadyId, linkTo: '/browse' },
+    });
+    expect(unreadyBanner.status).toBe(400);
+
+    // Finish uploading unready banner, retry complete twice, then save banner successfully
+    const bannerChunk = await handleApiRequest(
+      new Request(`https://pompomgroup.example/api/admin/media/${unreadyId}/chunk/0`, {
+        method: 'PUT',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Cookie: adminCookie,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: pngBytes,
+      }),
+      env
+    );
+    expect(bannerChunk.status).toBe(200);
+    expect(
+      (await apiCall(env, `/api/admin/media/${unreadyId}/complete`, { method: 'POST', cookie: adminCookie })).status
+    ).toBe(200);
+    expect(
+      (await apiCall(env, `/api/admin/media/${unreadyId}/complete`, { method: 'POST', cookie: adminCookie })).status
+    ).toBe(200);
+    const validBanner = await apiCall(env, '/api/admin/banners', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { titleEn: 'Validated Banner', imageAssetId: unreadyId, linkTo: '/browse', active: true },
+    });
+    expect(validBanner.status).toBe(201);
+
+    // 7. Existing user remains intact and accessible in D1
+    const existingRow = raw
+      .query(`SELECT id, email, role FROM users WHERE email = ?`)
+      .get('adaptive-user@example.com') as { id: string; email: string; role: string } | null;
+    expect(existingRow).not.toBeNull();
+    expect(existingRow?.role).toBe('user');
+  });
 });
