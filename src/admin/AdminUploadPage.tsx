@@ -25,6 +25,7 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
 
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [uploadedAsset, setUploadedAsset] = useState<{ id: string; url: string } | null>(null);
   const [imageProgress, setImageProgress] = useState(0);
   const [dragOver, setDragOver] = useState(false);
 
@@ -63,6 +64,7 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
   const applySelectedImage = (file: File | null) => {
     setErrorMsg(null);
     setSuccessMsg(null);
+    setUploadedAsset(null);
     if (!file) {
       if (imagePreview) URL.revokeObjectURL(imagePreview);
       setImageFile(null);
@@ -94,7 +96,7 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    if (!imageFile) {
+    if (!imageFile && !uploadedAsset) {
       setErrorMsg('Please select an image to upload for this post.');
       return;
     }
@@ -111,16 +113,29 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
     abortRef.current = controller;
     submitLockRef.current = true;
     setSubmitting(true);
+    let currentAsset = uploadedAsset;
 
     try {
-      setStageLabel('Uploading image to storage...');
-      const asset = await uploadMediaFile(
-        imageFile,
-        'thumbnail',
-        (pct) => setImageProgress(pct),
-        controller.signal,
-        'admin'
-      );
+      if (!currentAsset && imageFile) {
+        setStageLabel('Uploading image to storage...');
+        const asset = await uploadMediaFile(
+          imageFile,
+          'thumbnail',
+          (pct) => setImageProgress(pct),
+          controller.signal,
+          'admin'
+        );
+        if (!asset?.id || !asset?.url) {
+          throw new Error('Image upload did not return a valid media record. Please retry.');
+        }
+        currentAsset = { id: asset.id, url: asset.url };
+        setUploadedAsset(currentAsset);
+        setImageProgress(100);
+      }
+
+      if (!currentAsset) {
+        throw new Error('Image upload did not complete. Please try again.');
+      }
 
       setStageLabel('Publishing post & assigning 5 advertisements...');
       const created = await adminApi.createVideo({
@@ -137,9 +152,13 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
         consentDeclared: true,
         contentType: 'image_post',
         publishStatus,
-        thumbnailAssetId: asset.id,
-        bannerAssetId: asset.id,
+        thumbnailAssetId: currentAsset.id,
+        bannerAssetId: currentAsset.id,
       });
+
+      if (!created?.video?.id) {
+        throw new Error('Post record was not confirmed by the database. Please retry.');
+      }
 
       await refreshCatalog();
       setSuccessMsg(
@@ -156,6 +175,7 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
       if (imagePreview) URL.revokeObjectURL(imagePreview);
       setImageFile(null);
       setImagePreview(null);
+      setUploadedAsset(null);
       setImageProgress(0);
       setTitleEn('');
       setTitleBn('');
@@ -164,7 +184,11 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
       onPublished?.();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to publish post.';
-      setErrorMsg(msg);
+      setErrorMsg(
+        currentAsset
+          ? `Image uploaded (100%), but post save failed: ${msg}`
+          : msg
+      );
       pushToast({ variant: 'error', title: 'Upload failed', description: msg });
     } finally {
       submitLockRef.current = false;
@@ -222,7 +246,10 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
             type="file"
             accept="image/jpeg,image/png,image/webp"
             className="hidden"
-            onChange={(e) => applySelectedImage(e.target.files?.[0] ?? null)}
+            onChange={(e) => {
+              applySelectedImage(e.target.files?.[0] ?? null);
+              e.target.value = '';
+            }}
           />
 
           {imagePreview && imageFile ? (
@@ -248,7 +275,7 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1B253A] bg-[#060912] px-3.5 py-2.5 text-xs">
                 <span className="truncate font-medium text-white">{imageFile.name}</span>
                 <span className="shrink-0 font-mono text-[#94A3B8] tabular-nums">
-                  {formatBytes(imageFile.size)}
+                  {uploadedAsset ? 'Uploaded · Ready to save' : formatBytes(imageFile.size)}
                 </span>
               </div>
 
@@ -479,7 +506,11 @@ export function AdminUploadPage({ onPublished }: { onPublished?: () => void }) {
               ) : (
                 <>
                   <UploadCloud className="h-4 w-4" />
-                  Publish Post
+                  {uploadedAsset
+                    ? publishStatus === 'approved'
+                      ? 'Retry Publish'
+                      : 'Retry Save Draft'
+                    : 'Publish Post'}
                 </>
               )}
             </button>

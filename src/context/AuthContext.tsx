@@ -1,10 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { API_CONFIG } from '../services/apiConfig';
 import {
   ApiRequestError,
   ApiUnavailableError,
   apiRequest,
+  attemptSessionRefresh,
+  registerSessionRefreshedHandler,
   registerUnauthorizedHandler,
+  setSessionToken,
 } from '../services/apiClient';
 import type { UserProfile, UserRole } from '../types';
 
@@ -24,6 +27,8 @@ interface RegisterPayload {
 
 interface AuthResponse {
   user: UserProfile;
+  sessionToken?: string;
+  expiresAt?: string;
 }
 
 interface AdminSetupStatusResponse {
@@ -52,7 +57,7 @@ interface AuthContextValue {
   canClaimAdmin: boolean;
   clearAuthError: () => void;
   clearSessionNotice: () => void;
-  refreshSession: () => Promise<void>;
+  refreshSession: (options?: { background?: boolean }) => Promise<void>;
   checkAdminSetupStatus: () => Promise<void>;
   login: (creds: LoginCredentials) => Promise<AuthResult>;
   register: (payload: RegisterPayload) => Promise<AuthResult>;
@@ -90,6 +95,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [canClaimAdmin, setCanClaimAdmin] = useState(false);
 
+  const userRef = useRef<UserProfile | null>(null);
+  const lastVerifiedAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
   const clearAuthError = () => setAuthError(null);
   const clearSessionNotice = () => {
     setSessionExpired(false);
@@ -109,63 +121,96 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   /**
-   * Restores the authenticated HTTP-only cookie session from the POM POM GROUP
-   * Cloudflare Worker + D1 database across refreshes and browser reopens.
+   * Restores the authenticated session from the Cloudflare Worker + D1 database
+   * across refreshes and navigation without ever auto-logging out on transient errors.
    */
-  const refreshSession = useCallback(async () => {
-    setSessionChecking(true);
+  const refreshSession = useCallback(async (options?: { background?: boolean }) => {
+    const isBackground = Boolean(options?.background);
+    if (!isBackground) {
+      setSessionChecking(true);
+    }
     try {
       const data = await apiRequest<AuthResponse>(API_CONFIG.endpoints.auth.me, {
         method: 'GET',
       });
       if (data?.user) {
+        if (data.sessionToken) {
+          setSessionToken(data.sessionToken);
+        }
         setUser(normalizeServerUser(data.user));
+        lastVerifiedAtRef.current = Date.now();
         setSessionExpired(false);
         setSessionNotice(null);
       } else {
+        setSessionToken(null);
         setUser(null);
       }
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 401) {
+        setSessionToken(null);
         setUser(null);
         if (err.code === 'SESSION_EXPIRED') {
           setSessionExpired(true);
           setSessionNotice('Your session expired. Please sign in again to continue.');
         }
       } else if (err instanceof ApiUnavailableError) {
-        // Keep current in-memory user if Worker temporarily unreachable, and surface clear status.
-        setSessionNotice(
-          'Unable to reach the authentication server right now. Check your connection or Worker deployment.'
-        );
-      } else {
-        setUser(null);
+        // Keep current in-memory user when Worker is temporarily unreachable.
+        if (!isBackground) {
+          setSessionNotice(
+            'Unable to reach the authentication server right now. Check your connection or Worker deployment.'
+          );
+        }
       }
+      // On 5xx / transient errors, DO NOT wipe the active logged-in user!
     } finally {
-      setSessionChecking(false);
+      if (!isBackground) {
+        setSessionChecking(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     registerUnauthorizedHandler((code, message) => {
-      setUser((prev) => {
-        if (prev) {
-          setSessionExpired(true);
-          setSessionNotice(
-            code === 'SESSION_EXPIRED'
-              ? 'Your session has expired. Please sign in again.'
-              : message || 'Your session is no longer valid. Please sign in again.'
-          );
-        }
-        return null;
-      });
+      if (userRef.current) {
+        setUser(null);
+        setSessionExpired(true);
+        setSessionNotice(
+          code === 'SESSION_EXPIRED'
+            ? 'Your session has expired. Please sign in again.'
+            : message || 'Your session is no longer valid. Please sign in again.'
+        );
+      }
     });
-    return () => registerUnauthorizedHandler(null);
+
+    registerSessionRefreshedHandler((refreshedUser) => {
+      setUser(normalizeServerUser(refreshedUser));
+      lastVerifiedAtRef.current = Date.now();
+      setSessionExpired(false);
+      setSessionNotice(null);
+    });
+
+    return () => {
+      registerUnauthorizedHandler(null);
+      registerSessionRefreshedHandler(null);
+    };
   }, []);
 
   useEffect(() => {
     void refreshSession();
     void checkAdminSetupStatus();
   }, [refreshSession, checkAdminSetupStatus]);
+
+  // Keep active long-lived tabs silently refreshed when the user returns after 15+ minutes
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!userRef.current) return;
+      if (Date.now() - lastVerifiedAtRef.current < 15 * 60 * 1000) return;
+      void attemptSessionRefresh();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
 
   const login = async (creds: LoginCredentials): Promise<AuthResult> => {
     setAuthLoading(true);
@@ -179,8 +224,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           password: creds.password,
         },
       });
+      if (data.sessionToken) {
+        setSessionToken(data.sessionToken);
+      }
       const verifiedUser = normalizeServerUser(data.user);
       setUser(verifiedUser);
+      lastVerifiedAtRef.current = Date.now();
       setCanClaimAdmin(false);
       setSessionExpired(false);
       setSessionNotice(null);
@@ -199,7 +248,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthLoading(true);
     setAuthError(null);
     try {
-      // Never send a role field from the client during registration.
       const data = await apiRequest<AuthResponse>(API_CONFIG.endpoints.auth.register, {
         method: 'POST',
         body: {
@@ -210,8 +258,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           confirmPassword: payload.confirmPassword,
         },
       });
+      if (data.sessionToken) {
+        setSessionToken(data.sessionToken);
+      }
       const verifiedUser = normalizeServerUser(data.user);
       setUser(verifiedUser);
+      lastVerifiedAtRef.current = Date.now();
       setSessionExpired(false);
       setSessionNotice(null);
       return { ok: true, role: verifiedUser.role };
@@ -238,8 +290,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           confirmPassword: payload.confirmPassword,
         },
       });
+      if (data.sessionToken) {
+        setSessionToken(data.sessionToken);
+      }
       const verifiedUser = normalizeServerUser(data.user);
       setUser(verifiedUser);
+      lastVerifiedAtRef.current = Date.now();
       setCanClaimAdmin(false);
       setSessionExpired(false);
       setSessionNotice(null);
@@ -259,7 +315,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Clear local state regardless of network errors
     } finally {
+      setSessionToken(null);
       setUser(null);
+      lastVerifiedAtRef.current = 0;
       setAuthError(null);
       setSessionExpired(false);
       setSessionNotice(null);
@@ -289,7 +347,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Single authoritative frontend flag: only true when backend explicitly verified admin role.
   const isAdmin = Boolean(user && user.verifiedByBackend === true && user.role === 'admin');
 
   return (

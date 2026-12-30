@@ -57,7 +57,14 @@ function extractSessionCookie(res: Response): string | null {
 async function apiCall(
   env: WorkerEnv,
   path: string,
-  init: { method?: string; body?: unknown; cookie?: string | null; origin?: string } = {}
+  init: {
+    method?: string;
+    body?: unknown;
+    cookie?: string | null;
+    bearer?: string | null;
+    origin?: string;
+    extraHeaders?: Record<string, string>;
+  } = {}
 ): Promise<Response> {
   const headers = new Headers({
     'X-Requested-With': 'XMLHttpRequest',
@@ -68,8 +75,16 @@ async function apiCall(
   if (init.cookie) {
     headers.set('Cookie', init.cookie);
   }
+  if (init.bearer) {
+    headers.set('Authorization', `Bearer ${init.bearer}`);
+  }
   if (init.origin) {
     headers.set('Origin', init.origin);
+  }
+  if (init.extraHeaders) {
+    for (const [k, v] of Object.entries(init.extraHeaders)) {
+      headers.set(k, v);
+    }
   }
   const req = new Request(`https://pompomgroup.example${path}`, {
     method: init.method ?? 'GET',
@@ -1614,5 +1629,319 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(delOk.status).toBe(200);
     expect(raw.query(`SELECT id FROM users WHERE id = ?`).get(userId)).toBeNull();
     expect((await apiCall(env, '/api/auth/session', { cookie: userCookie })).status).toBe(401);
+  });
+
+  it('keeps sessions alive across Bearer-only chunk uploads, POST /api/auth/refresh, sliding expiry, CF-Visitor HTTPS, upload failures, and banner/post publishing', async () => {
+    const { db, raw } = createSqliteD1Adapter(schemaSql);
+    const adminEmail = 'resilient-admin@test.local';
+    const env: WorkerEnv = {
+      DB: db,
+      ADMIN_EMAIL: adminEmail,
+      ADMIN_PASSWORD: 'ResilientAdminPass#1',
+      ADMIN_NAME: 'Resilient Admin',
+    };
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+
+    // TEST 1: Normal user login returns HttpOnly cookie + in-memory sessionToken + expiresAt
+    const userReg = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Creator One',
+        email: 'creator1@example.com',
+        mobile: '+8801710001122',
+        password: 'CreatorPassword#1',
+        confirmPassword: 'CreatorPassword#1',
+      },
+    });
+    expect(userReg.status).toBe(201);
+    const userLogin = await apiCall(env, '/api/auth/login', {
+      method: 'POST',
+      body: { method: 'email', identifier: 'creator1@example.com', password: 'CreatorPassword#1' },
+    });
+    expect(userLogin.status).toBe(200);
+    const userCookie = extractSessionCookie(userLogin)!;
+    expect(userCookie).toBeTruthy();
+    const userLoginData = (await userLogin.json()) as {
+      user: { id: string; role: string };
+      sessionToken: string;
+      expiresAt: string;
+    };
+    expect(typeof userLoginData.sessionToken).toBe('string');
+    expect(userLoginData.sessionToken.length).toBeGreaterThan(20);
+    expect(Date.parse(userLoginData.expiresAt)).toBeGreaterThan(Date.now());
+
+    // Verify CF-Visitor HTTPS detection emits Secure; SameSite=None; Partitioned even on HTTP origin
+    const cfVisitorReq = new Request('http://pompomgroup.example/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'CF-Visitor': '{"scheme":"https"}',
+      },
+      body: JSON.stringify({
+        method: 'email',
+        identifier: 'creator1@example.com',
+        password: 'CreatorPassword#1',
+      }),
+    });
+    const cfVisitorRes = await handleApiRequest(cfVisitorReq, env);
+    expect(cfVisitorRes.status).toBe(200);
+    const cfCookieHeader = cfVisitorRes.headers.get('set-cookie') ?? '';
+    expect(cfCookieHeader).toContain('Secure');
+    expect(cfCookieHeader).toContain('SameSite=None');
+    expect(cfCookieHeader).toContain('Partitioned');
+
+    // TEST 2: Creator image upload works with Bearer-ONLY (no Cookie header, simulating mobile WebView/iframe dropping cookie on PUT)
+    const creatorInit = await apiCall(env, '/api/media/init', {
+      method: 'POST',
+      bearer: userLoginData.sessionToken,
+      body: {
+        assetType: 'thumbnail',
+        fileName: 'bearer-only.png',
+        mimeType: 'image/png',
+        sizeBytes: pngBytes.byteLength,
+      },
+    });
+    expect(creatorInit.status).toBe(201);
+    const creatorAsset = (await creatorInit.json()) as { assetId: string; url: string };
+
+    const bearerChunkRes = await handleApiRequest(
+      new Request(`https://pompomgroup.example/api/media/${creatorAsset.assetId}/chunk/0`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${userLoginData.sessionToken}`,
+          'X-Requested-With': 'XMLHttpRequest',
+          'Content-Type': 'application/octet-stream',
+        },
+        body: pngBytes,
+      }),
+      env
+    );
+    expect(bearerChunkRes.status).toBe(200);
+
+    const bearerCompleteRes = await apiCall(env, `/api/media/${creatorAsset.assetId}/complete`, {
+      method: 'POST',
+      bearer: userLoginData.sessionToken,
+    });
+    expect(bearerCompleteRes.status).toBe(200);
+
+    // TEST 3: Creator publishes post using Bearer-only -> saved with approved status & valid image URL
+    const creatorPostRes = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      bearer: userLoginData.sessionToken,
+      body: {
+        titleEn: 'Bearer Upload Post',
+        descriptionEn: 'Uploaded without cookie on PUT chunk',
+        categorySlug: 'entertainment',
+        creatorName: 'Creator One',
+        thumbnailAssetId: creatorAsset.assetId,
+        consentDeclared: true,
+        publishStatus: 'approved',
+      },
+    });
+    expect(creatorPostRes.status).toBe(201);
+    const creatorPost = (await creatorPostRes.json()) as {
+      video: { id: string; status: string; thumbnailUrl: string; assignedAdUrls: string[] };
+    };
+    expect(creatorPost.video.status).toBe('approved');
+    expect(creatorPost.video.thumbnailUrl).toBe(`/api/media/${creatorAsset.assetId}`);
+    expect(creatorPost.video.assignedAdUrls.length).toBe(5);
+
+    // TEST 4 & TEST 5: Admin login, Bearer+Cookie admin image upload, admin post & banner upload
+    const adminLogin = await apiCall(env, '/api/auth/login', {
+      method: 'POST',
+      body: { method: 'email', identifier: adminEmail, password: 'ResilientAdminPass#1' },
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminCookie = extractSessionCookie(adminLogin)!;
+    const adminData = (await adminLogin.json()) as { sessionToken: string };
+
+    // Normal user trying admin media endpoint gets 403 WITHOUT destroying their own session
+    const forbiddenAdminUpload = await apiCall(env, '/api/admin/media/init', {
+      method: 'POST',
+      bearer: userLoginData.sessionToken,
+      body: { assetType: 'banner', fileName: 'nope.png', mimeType: 'image/png', sizeBytes: 10 },
+    });
+    expect(forbiddenAdminUpload.status).toBe(403);
+    expect((await apiCall(env, '/api/auth/session', { cookie: userCookie })).status).toBe(200);
+
+    // Admin uploads banner via Bearer token
+    const bannerInit = await apiCall(env, '/api/admin/media/init', {
+      method: 'POST',
+      bearer: adminData.sessionToken,
+      body: {
+        assetType: 'banner',
+        fileName: 'hero-banner.png',
+        mimeType: 'image/png',
+        sizeBytes: pngBytes.byteLength,
+      },
+    });
+    expect(bannerInit.status).toBe(201);
+    const bannerAsset = (await bannerInit.json()) as { assetId: string; url: string };
+    const bannerChunk = await handleApiRequest(
+      new Request(`https://pompomgroup.example/api/admin/media/${bannerAsset.assetId}/chunk/0`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${adminData.sessionToken}`,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: pngBytes,
+      }),
+      env
+    );
+    expect(bannerChunk.status).toBe(200);
+    expect(
+      (
+        await apiCall(env, `/api/admin/media/${bannerAsset.assetId}/complete`, {
+          method: 'POST',
+          bearer: adminData.sessionToken,
+        })
+      ).status
+    ).toBe(200);
+
+    const saveBannerRes = await apiCall(env, '/api/admin/banners', {
+      method: 'POST',
+      bearer: adminData.sessionToken,
+      body: {
+        titleEn: 'Resilient Hero Banner',
+        imageAssetId: bannerAsset.assetId,
+        linkTo: '/browse',
+        active: true,
+      },
+    });
+    expect(saveBannerRes.status).toBe(201);
+    const publicSettings = (await (await apiCall(env, '/api/settings')).json()) as {
+      banners: Array<{ titleEn: string; imageUrl: string }>;
+    };
+    expect(publicSettings.banners.some((b) => b.titleEn === 'Resilient Hero Banner')).toBe(true);
+
+    // Admin uploads post image & publishes via Bearer token
+    const adminPostImgInit = await apiCall(env, '/api/admin/media/init', {
+      method: 'POST',
+      bearer: adminData.sessionToken,
+      body: {
+        assetType: 'thumbnail',
+        fileName: 'admin-post.png',
+        mimeType: 'image/png',
+        sizeBytes: pngBytes.byteLength,
+      },
+    });
+    expect(adminPostImgInit.status).toBe(201);
+    const adminPostAsset = (await adminPostImgInit.json()) as { assetId: string };
+    expect(
+      (
+        await handleApiRequest(
+          new Request(
+            `https://pompomgroup.example/api/admin/media/${adminPostAsset.assetId}/chunk/0`,
+            {
+              method: 'PUT',
+              headers: {
+                Authorization: `Bearer ${adminData.sessionToken}`,
+                'Content-Type': 'application/octet-stream',
+              },
+              body: pngBytes,
+            }
+          ),
+          env
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await apiCall(env, `/api/admin/media/${adminPostAsset.assetId}/complete`, {
+          method: 'POST',
+          bearer: adminData.sessionToken,
+        })
+      ).status
+    ).toBe(200);
+
+    const adminPostRes = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      bearer: adminData.sessionToken,
+      body: {
+        titleEn: 'Admin Resilient Post',
+        categorySlug: 'entertainment',
+        thumbnailAssetId: adminPostAsset.assetId,
+        consentDeclared: true,
+        publishStatus: 'approved',
+      },
+    });
+    expect(adminPostRes.status).toBe(201);
+
+    // TEST 6: Page refresh (GET /api/auth/session) restores session & triggers sliding expiry when < 25 days left
+    const oldExpires = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+    raw.query(`UPDATE sessions SET expires_at = ? WHERE user_id = ?`).run(oldExpires, userLoginData.user.id);
+    const refreshCheck = await apiCall(env, '/api/auth/session', { cookie: userCookie });
+    expect(refreshCheck.status).toBe(200);
+    const refreshCheckData = (await refreshCheck.json()) as {
+      user: { id: string };
+      sessionToken: string;
+      expiresAt: string;
+    };
+    expect(refreshCheckData.user.id).toBe(userLoginData.user.id);
+    expect(refreshCheckData.sessionToken).toBe(userLoginData.sessionToken);
+    expect(Date.parse(refreshCheckData.expiresAt)).toBeGreaterThan(Date.parse(oldExpires));
+
+    // TEST 7 & TEST 8: Explicit POST /api/auth/refresh extends session, re-emits cookie, and rejects bogus tokens
+    const nearExpiry = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    raw.query(`UPDATE sessions SET expires_at = ? WHERE user_id = ?`).run(nearExpiry, userLoginData.user.id);
+    const explicitRefresh = await apiCall(env, '/api/auth/refresh', {
+      method: 'POST',
+      bearer: userLoginData.sessionToken,
+    });
+    expect(explicitRefresh.status).toBe(200);
+    expect(explicitRefresh.headers.get('set-cookie')).toContain('HttpOnly');
+    const refreshedPayload = (await explicitRefresh.json()) as {
+      refreshed: boolean;
+      expiresAt: string;
+      sessionToken: string;
+    };
+    expect(refreshedPayload.refreshed).toBe(true);
+    expect(refreshedPayload.sessionToken).toBe(userLoginData.sessionToken);
+    expect(Date.parse(refreshedPayload.expiresAt)).toBeGreaterThan(Date.now() + 28 * 24 * 60 * 60 * 1000);
+
+    const badRefresh = await apiCall(env, '/api/auth/refresh', {
+      method: 'POST',
+      bearer: 'invalid-revoked-session-token',
+    });
+    expect(badRefresh.status).toBe(401);
+    expect(((await badRefresh.json()) as { code: string }).code).toBe('SESSION_EXPIRED');
+
+    // TEST 9: Upload failures (400 missing asset, 409 duplicate asset) do NOT invalidate the session
+    const badAsset = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      bearer: userLoginData.sessionToken,
+      body: { titleEn: 'Bad Asset', consentDeclared: true, thumbnailAssetId: 'missing-id' },
+    });
+    expect(badAsset.status).toBe(400);
+
+    const dupAsset = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      bearer: userLoginData.sessionToken,
+      body: { titleEn: 'Dup Asset', consentDeclared: true, thumbnailAssetId: creatorAsset.assetId },
+    });
+    expect(dupAsset.status).toBe(409);
+
+    // Session MUST still be valid after upload errors
+    expect((await apiCall(env, '/api/auth/session', { cookie: userCookie })).status).toBe(200);
+    expect((await apiCall(env, '/api/auth/session', { bearer: userLoginData.sessionToken })).status).toBe(200);
+
+    // TEST 10: Public post visibility for unauthenticated visitors and another account
+    const publicVideos = (await (await apiCall(env, '/api/videos')).json()) as {
+      videos: Array<{ id: string; titleEn: string }>;
+    };
+    expect(publicVideos.videos.some((v) => v.titleEn === 'Bearer Upload Post')).toBe(true);
+    expect(publicVideos.videos.some((v) => v.titleEn === 'Admin Resilient Post')).toBe(true);
+
+    // Logout with both Cookie and Bearer clears both session hashes cleanly
+    const dualLogout = await apiCall(env, '/api/auth/logout', {
+      method: 'POST',
+      cookie: adminCookie,
+      bearer: adminData.sessionToken,
+    });
+    expect(dualLogout.status).toBe(200);
+    expect((await apiCall(env, '/api/auth/session', { cookie: adminCookie })).status).toBe(401);
+    expect((await apiCall(env, '/api/auth/session', { bearer: adminData.sessionToken })).status).toBe(401);
   });
 });

@@ -1,4 +1,5 @@
 import { API_CONFIG } from './apiConfig';
+import type { UserProfile } from '../types';
 
 export class ApiUnavailableError extends Error {
   public readonly code = 'API_UNAVAILABLE';
@@ -21,46 +22,175 @@ export class ApiRequestError extends Error {
   }
 }
 
+/**
+ * In-memory session token ONLY (never persisted to localStorage or sessionStorage).
+ * Paired with the server's HttpOnly cookie so uploads stay authenticated even when
+ * mobile WebViews, Safari, or cross-site iframes drop cookies on binary PUT requests.
+ */
+let inMemorySessionToken: string | null = null;
+
+export function setSessionToken(token: string | null | undefined): void {
+  inMemorySessionToken = typeof token === 'string' && token.trim() ? token.trim() : null;
+}
+
+export function getSessionToken(): string | null {
+  return inMemorySessionToken;
+}
+
+export function buildAuthHeaders(extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+  if (inMemorySessionToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
+  }
+  return headers;
+}
+
 type UnauthorizedHandler = (code: string | undefined, message: string) => void;
+type SessionRefreshedHandler = (user: UserProfile, expiresAt?: string) => void;
+
 let unauthorizedHandler: UnauthorizedHandler | null = null;
+let sessionRefreshedHandler: SessionRefreshedHandler | null = null;
+let lastUnauthorizedAt = 0;
 
 export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
 }
 
+export function registerSessionRefreshedHandler(handler: SessionRefreshedHandler | null): void {
+  sessionRefreshedHandler = handler;
+}
+
 export function notifyUnauthorized(code: string | undefined, message: string): void {
+  const now = Date.now();
+  // Deduplicate rapid parallel 401 notifications within 1.5s
+  if (now - lastUnauthorizedAt < 1500) return;
+  lastUnauthorizedAt = now;
+  setSessionToken(null);
   unauthorizedHandler?.(code, message);
+}
+
+export type RefreshOutcome = 'refreshed' | 'invalid' | 'unavailable';
+
+let inFlightRefresh: Promise<RefreshOutcome> | null = null;
+
+/**
+ * Single-flight session refresh lock: ensures simultaneous 401s or proactive
+ * keep-alive checks trigger ONLY ONE `/api/auth/refresh` request.
+ * Never logs out users on transient network or 5xx server failures.
+ */
+export function attemptSessionRefresh(): Promise<RefreshOutcome> {
+  if (inFlightRefresh) return inFlightRefresh;
+
+  inFlightRefresh = (async (): Promise<RefreshOutcome> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(`${API_CONFIG.baseUrl}${API_CONFIG.endpoints.auth.refresh}`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(),
+        signal: controller.signal,
+      });
+
+      if (res.ok) {
+        const contentType = res.headers.get('content-type') ?? '';
+        if (!contentType.includes('application/json')) {
+          return 'unavailable';
+        }
+        const data = (await res.json()) as {
+          user?: UserProfile;
+          sessionToken?: string;
+          expiresAt?: string;
+        };
+        if (data.sessionToken) {
+          setSessionToken(data.sessionToken);
+        }
+        if (data.user) {
+          sessionRefreshedHandler?.(data.user, data.expiresAt);
+          return 'refreshed';
+        }
+        return 'invalid';
+      }
+
+      if (res.status === 401) {
+        setSessionToken(null);
+        return 'invalid';
+      }
+
+      // Transient 5xx / 429 / 403 / non-auth error: DO NOT invalidate active user state
+      return 'unavailable';
+    } catch {
+      return 'unavailable';
+    } finally {
+      window.clearTimeout(timer);
+      inFlightRefresh = null;
+    }
+  })();
+
+  return inFlightRefresh;
 }
 
 interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
+  timeoutMs?: number;
+  /** Internal flag to prevent infinite retry loops after a single refresh attempt. */
+  _skipAuthRefresh?: boolean;
+}
+
+function isAuthLifecyclePath(path: string): boolean {
+  return (
+    path.startsWith('/api/auth/login') ||
+    path.startsWith('/api/auth/register') ||
+    path.startsWith('/api/auth/setup-admin') ||
+    path.startsWith('/api/auth/session') ||
+    path.startsWith('/api/auth/refresh') ||
+    path.startsWith('/api/auth/logout')
+  );
 }
 
 /**
- * Same-origin fetch wrapper using HTTP-only session cookies (`credentials: 'include'`).
- * Never stores tokens or credentials in localStorage/sessionStorage.
+ * Same-origin fetch wrapper using both HttpOnly session cookies (`credentials: 'include'`)
+ * and in-memory `Authorization: Bearer` tokens with single-flight automatic refresh.
  */
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { timeoutMs = API_CONFIG.timeoutMs, _skipAuthRefresh = false, ...fetchOptions } = options;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), API_CONFIG.timeoutMs);
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
-  const headers = new Headers(options.headers);
-  if (options.body !== undefined && !headers.has('Content-Type')) {
+  // Respect caller-provided AbortSignal while enforcing request timeout
+  const externalSignal = fetchOptions.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const headers = buildAuthHeaders(fetchOptions.headers);
+  if (fetchOptions.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  headers.set('X-Requested-With', 'XMLHttpRequest');
 
   try {
     let response: Response;
     try {
       response = await fetch(`${API_CONFIG.baseUrl}${path}`, {
-        ...options,
+        ...fetchOptions,
         headers,
         credentials: 'include',
         signal: controller.signal,
-        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        body: fetchOptions.body !== undefined ? JSON.stringify(fetchOptions.body) : undefined,
       });
-    } catch {
+    } catch (fetchErr) {
+      if (externalSignal?.aborted) {
+        throw new ApiRequestError('Request cancelled.', 0, 'CANCELLED');
+      }
+      if (fetchErr instanceof DOMException && fetchErr.name === 'AbortError') {
+        throw new ApiUnavailableError('Request timed out. Please check your connection and try again.');
+      }
       throw new ApiUnavailableError(
         'Unable to reach the POM POM GROUP API server. Ensure the Cloudflare Worker and D1 database are running.'
       );
@@ -90,13 +220,28 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
         );
       }
 
-      if (
-        response.status === 401 &&
-        !path.startsWith('/api/auth/login') &&
-        !path.startsWith('/api/auth/register') &&
-        !path.startsWith('/api/auth/session')
-      ) {
-        notifyUnauthorized(code, message);
+      if (response.status === 401 && !isAuthLifecyclePath(path)) {
+        if (!_skipAuthRefresh) {
+          const refreshOutcome = await attemptSessionRefresh();
+          if (refreshOutcome === 'refreshed') {
+            return apiRequest<T>(path, { ...options, _skipAuthRefresh: true });
+          }
+          if (refreshOutcome === 'invalid') {
+            notifyUnauthorized(code ?? 'SESSION_EXPIRED', message);
+            throw new ApiRequestError(
+              'Your session has expired. Please sign in again.',
+              401,
+              code ?? 'SESSION_EXPIRED'
+            );
+          }
+          // Transient server/network issue during refresh: DO NOT log the user out
+          throw new ApiRequestError(
+            'Could not verify your session due to a temporary server connection issue. Your work is preserved — please retry.',
+            503,
+            'REFRESH_UNAVAILABLE'
+          );
+        }
+        notifyUnauthorized(code ?? 'SESSION_EXPIRED', message);
       }
 
       throw new ApiRequestError(message, response.status, code);
@@ -107,7 +252,6 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     }
 
     if (!isJson) {
-      // e.g., Vite static preview returning index.html for /api/* when Worker isn't running
       throw new ApiUnavailableError(
         'Backend Worker API is not active on this server. Run `npx wrangler dev` locally or deploy to Cloudflare Workers with D1.'
       );
@@ -116,6 +260,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     return (await response.json()) as T;
   } finally {
     window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -130,10 +277,6 @@ export interface AdVerificationResult {
   completedStepCount?: number;
 }
 
-/**
- * Records an advertisement link-visit step with the backend Worker + D1.
- * Transparently distinguishes link-visit recording from verified provider ad views.
- */
 export async function startAdStepOnServer(params: {
   videoId: string;
   adId: string;

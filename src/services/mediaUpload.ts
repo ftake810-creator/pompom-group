@@ -1,7 +1,14 @@
 import { API_CONFIG } from './apiConfig';
-import { apiRequest, notifyUnauthorized } from './apiClient';
+import {
+  apiRequest,
+  attemptSessionRefresh,
+  buildAuthHeaders,
+  notifyUnauthorized,
+} from './apiClient';
 
 export type MediaAssetType = 'video' | 'thumbnail' | 'banner' | 'logo';
+
+const UPLOAD_REQUEST_TIMEOUT_MS = 60_000;
 
 export const ACCEPTED_VIDEO_TYPES = [
   'video/mp4',
@@ -87,10 +94,115 @@ function inferMimeType(file: File, assetType: MediaAssetType): string {
   return 'image/jpeg';
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function uploadChunkWithAuthRetry(
+  url: string,
+  chunkBuf: ArrayBuffer,
+  externalSignal?: AbortSignal
+): Promise<void> {
+  let refreshedOnce = false;
+  let attempts = 0;
+  let lastErr: Error | null = null;
+
+  while (attempts < 3) {
+    if (externalSignal?.aborted) {
+      throw new Error('Upload cancelled.');
+    }
+    attempts++;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), UPLOAD_REQUEST_TIMEOUT_MS);
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    try {
+      const headers = buildAuthHeaders({ 'Content-Type': 'application/octet-stream' });
+      const res = await fetch(url, {
+        method: 'PUT',
+        credentials: 'include',
+        headers,
+        body: chunkBuf,
+        signal: controller.signal,
+      });
+
+      if (res.ok) return;
+
+      let message = `Chunk upload failed (HTTP ${res.status})`;
+      let code: string | undefined;
+      try {
+        const payload = (await res.json()) as { error?: string; code?: string };
+        if (payload.error) message = payload.error;
+        code = payload.code;
+      } catch {
+        // Keep HTTP status message
+      }
+
+      if (res.status === 401) {
+        if (!refreshedOnce) {
+          refreshedOnce = true;
+          const outcome = await attemptSessionRefresh();
+          if (outcome === 'refreshed') {
+            // Do not count a successful auth recovery against transient network retries
+            attempts = Math.max(0, attempts - 1);
+            continue;
+          }
+          if (outcome === 'unavailable') {
+            throw new Error(
+              'Could not verify your session due to a temporary server connection issue. Your form data is preserved — please retry.'
+            );
+          }
+        }
+        notifyUnauthorized(code ?? 'SESSION_EXPIRED', message);
+        throw new Error('Your session has expired. Please sign in again.');
+      }
+
+      // Non-retryable client errors (400/403/404/409/413) should fail cleanly without logging out
+      if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+        throw new Error(message);
+      }
+
+      lastErr = new Error(message);
+    } catch (err) {
+      if (externalSignal?.aborted) {
+        throw new Error('Upload cancelled.');
+      }
+      const asErr = err instanceof Error ? err : new Error('Network upload error.');
+      // Re-throw fatal auth/client validation messages immediately without retrying
+      if (
+        asErr.message.includes('session has expired') ||
+        asErr.message.includes('temporary server connection issue') ||
+        asErr.message.includes('Access Denied') ||
+        asErr.message.includes('Upload session') ||
+        asErr.message.includes('Unsupported') ||
+        asErr.message.includes('exceeds')
+      ) {
+        throw asErr;
+      }
+      lastErr = asErr;
+    } finally {
+      window.clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+
+    if (attempts < 3) {
+      await delay(attempts === 1 ? 300 : 800);
+    }
+  }
+
+  throw lastErr ?? new Error('Failed to upload file chunk. Please retry.');
+}
+
 /**
  * Uploads a real video or image file from the user's device in 512 KB chunks
  * directly to the Cloudflare Worker storage backend (R2 if bound, otherwise D1).
- * Reports accurate byte-level progress (0 -> 100%).
+ * Uses Bearer + Cookie dual auth with proactive session keep-alive and safe retry.
  */
 export async function uploadMediaFile(
   file: File,
@@ -119,6 +231,15 @@ export async function uploadMediaFile(
   const mimeType = inferMimeType(file, assetType);
   onProgress?.(0, 0, file.size);
 
+  // Proactive session keep-alive before starting multi-chunk uploads
+  if (file.size > 512 * 1024) {
+    const refreshCheck = await attemptSessionRefresh();
+    if (refreshCheck === 'invalid') {
+      notifyUnauthorized('SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
+      throw new Error('Your session has expired. Please sign in again.');
+    }
+  }
+
   const init = await apiRequest<{
     assetId: string;
     chunkSizeBytes: number;
@@ -127,6 +248,7 @@ export async function uploadMediaFile(
     url: string;
   }>(initPath, {
     method: 'POST',
+    timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
     body: {
       assetType,
       fileName: file.name,
@@ -144,56 +266,22 @@ export async function uploadMediaFile(
     if (signal?.aborted) {
       throw new Error('Upload cancelled.');
     }
+
+    // Keep long uploads seamlessly refreshed every 10 chunks
+    if (i > 0 && i % 10 === 0) {
+      await attemptSessionRefresh();
+    }
+
     const start = i * chunkSize;
     const end = Math.min(file.size, start + chunkSize);
     const blob = file.slice(start, end);
     const chunkBuf = await blob.arrayBuffer();
 
-    let attempts = 0;
-    let uploaded = false;
-    let lastErr: Error | null = null;
-    while (attempts < 2 && !uploaded) {
-      attempts++;
-      try {
-        const res = await fetch(`${API_CONFIG.baseUrl}${chunkPath(init.assetId, i)}`, {
-          method: 'PUT',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'X-Requested-With': 'XMLHttpRequest',
-          },
-          body: chunkBuf,
-          signal,
-        });
-        if (!res.ok) {
-          let message = `Chunk upload failed (HTTP ${res.status})`;
-          try {
-            const payload = (await res.json()) as { error?: string; code?: string };
-            if (payload.error) message = payload.error;
-            if (res.status === 401) {
-              notifyUnauthorized(payload.code, message);
-              throw new Error(message || 'Your session has expired. Please sign in again.');
-            }
-          } catch (innerErr) {
-            if (res.status === 401) {
-              notifyUnauthorized(undefined, 'Your session has expired. Please sign in again.');
-              throw innerErr instanceof Error ? innerErr : new Error('Your session has expired. Please sign in again.');
-            }
-          }
-          throw new Error(message);
-        }
-        uploaded = true;
-      } catch (err) {
-        if (signal?.aborted) throw new Error('Upload cancelled.');
-        lastErr = err instanceof Error ? err : new Error('Network upload error.');
-        if (lastErr.message.toLowerCase().includes('session') || lastErr.message.toLowerCase().includes('authentication')) {
-          throw lastErr;
-        }
-      }
-    }
-    if (!uploaded) {
-      throw lastErr ?? new Error('Failed to upload file chunk.');
-    }
+    await uploadChunkWithAuthRetry(
+      `${API_CONFIG.baseUrl}${chunkPath(init.assetId, i)}`,
+      chunkBuf,
+      signal
+    );
 
     uploadedBytes = end;
     const pct = Math.min(99, Math.round((uploadedBytes / file.size) * 100));
@@ -202,8 +290,13 @@ export async function uploadMediaFile(
 
   const completed = await apiRequest<{ asset: UploadedMediaAsset }>(completePath(init.assetId), {
     method: 'POST',
+    timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
     signal,
   });
+
+  if (!completed?.asset?.id || !completed?.asset?.url) {
+    throw new Error('Upload finalization did not return a valid media record. Please retry.');
+  }
 
   onProgress?.(100, file.size, file.size);
   return completed.asset;

@@ -499,44 +499,14 @@ function jsonResponse(
   });
 }
 
-function getCorsHeaders(request: Request, env: WorkerEnv): Record<string, string> {
-  const origin = request.headers.get('Origin');
-  if (!origin) return {};
-
-  const reqUrl = new URL(request.url);
-  if (origin === reqUrl.origin) {
-    return {
-      'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Requested-With, Authorization',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      Vary: 'Origin',
-    };
-  }
-
-  const allowedList = (env.ALLOWED_ORIGINS ?? '')
-    .split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
-
-  if (allowedList.includes(origin)) {
-    return {
-      'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Requested-With, Authorization',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      Vary: 'Origin',
-    };
-  }
-
-  return {};
-}
-
 function isHttpsRequest(request: Request): boolean {
   const proto = new URL(request.url).protocol;
   if (proto === 'https:') return true;
   const forwardedProto = (request.headers.get('X-Forwarded-Proto') ?? '').split(',')[0]?.trim().toLowerCase();
-  return forwardedProto === 'https';
+  if (forwardedProto === 'https') return true;
+  const cfVisitor = request.headers.get('CF-Visitor') ?? '';
+  if (cfVisitor.includes('"https"')) return true;
+  return false;
 }
 
 function getExpectedForwardedOrigin(request: Request): string | null {
@@ -548,16 +518,7 @@ function getExpectedForwardedOrigin(request: Request): string | null {
   return `${proto}://${forwardedHost}`;
 }
 
-function verifyCsrf(request: Request, env: WorkerEnv): boolean {
-  const method = request.method.toUpperCase();
-  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
-
-  const origin = request.headers.get('Origin');
-  if (!origin) {
-    // Allow non-browser / server-to-server requests carrying custom header
-    return request.headers.get('X-Requested-With') === 'XMLHttpRequest';
-  }
-
+function isOriginAllowed(request: Request, env: WorkerEnv, origin: string): boolean {
   const reqUrl = new URL(request.url);
   if (origin === reqUrl.origin) return true;
 
@@ -569,6 +530,50 @@ function verifyCsrf(request: Request, env: WorkerEnv): boolean {
     .map((o) => o.trim())
     .filter(Boolean);
   return allowedList.includes(origin);
+}
+
+function getCorsHeaders(request: Request, env: WorkerEnv): Record<string, string> {
+  const origin = request.headers.get('Origin');
+  if (!origin) return {};
+
+  if (isOriginAllowed(request, env, origin)) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Requested-With, Authorization',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Max-Age': '600',
+      Vary: 'Origin',
+    };
+  }
+
+  return {};
+}
+
+function parseBearerToken(request: Request): string | null {
+  const auth = request.headers.get('Authorization');
+  if (!auth) return null;
+  const match = auth.match(/^Bearer\s+(.+)$/i);
+  if (!match) return null;
+  const token = match[1].trim();
+  if (!token || token.length > 512) return null;
+  return token;
+}
+
+function verifyCsrf(request: Request, env: WorkerEnv): boolean {
+  const method = request.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+
+  // Explicit Bearer token headers are never auto-attached cross-site by browsers.
+  if (parseBearerToken(request)) return true;
+
+  const origin = request.headers.get('Origin');
+  if (!origin) {
+    // Allow non-browser / same-origin requests carrying custom header
+    return request.headers.get('X-Requested-With') === 'XMLHttpRequest';
+  }
+
+  return isOriginAllowed(request, env, origin);
 }
 
 function buildSessionCookie(request: Request, rawToken: string, maxAgeSeconds: number): string {
@@ -608,6 +613,23 @@ function parseCookieToken(request: Request): string | null {
     }
   }
   return null;
+}
+
+function extractAuthToken(request: Request): string | null {
+  return parseBearerToken(request) ?? parseCookieToken(request);
+}
+
+function authFailedResponse(request: Request, cors: Record<string, string>): Response {
+  const hasToken = Boolean(extractAuthToken(request));
+  return jsonResponse(
+    {
+      code: hasToken ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED',
+      error: hasToken
+        ? 'Your session has expired. Please sign in again.'
+        : 'Authentication required.',
+    },
+    { status: 401, headers: cors }
+  );
 }
 
 function normalizeEmail(email: string): string {
@@ -829,7 +851,21 @@ async function computeStorageSummary(env: WorkerEnv): Promise<StorageSummary> {
   };
 }
 
-async function createSession(env: WorkerEnv, request: Request, userId: string): Promise<string> {
+const SESSION_SLIDING_THRESHOLD_MS = 60 * 60 * 24 * 25 * 1000; // renew when < 25 days left
+
+interface AuthenticatedSession {
+  user: DbUserRow;
+  rawToken: string;
+  tokenHash: string;
+  expiresAt: string;
+  source: 'bearer' | 'cookie';
+}
+
+async function createSession(
+  env: WorkerEnv,
+  request: Request,
+  userId: string
+): Promise<{ rawToken: string; expiresAt: string }> {
   const rawToken = generateSessionToken();
   const tokenHash = await hashSessionToken(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
@@ -843,13 +879,14 @@ async function createSession(env: WorkerEnv, request: Request, userId: string): 
     .bind(generateId('ses'), userId, tokenHash, expiresAt, userAgent, ip)
     .run();
 
-  return rawToken;
+  return { rawToken, expiresAt };
 }
 
-async function getAuthenticatedUser(env: WorkerEnv, request: Request): Promise<DbUserRow | null> {
-  const rawToken = parseCookieToken(request);
-  if (!rawToken) return null;
-
+async function lookupSessionByToken(
+  env: WorkerEnv,
+  rawToken: string,
+  source: 'bearer' | 'cookie'
+): Promise<AuthenticatedSession | null> {
   const tokenHash = await hashSessionToken(rawToken);
   const row = await env.DB.prepare(
     `SELECT u.*, s.expires_at AS session_expires_at
@@ -872,7 +909,52 @@ async function getAuthenticatedUser(env: WorkerEnv, request: Request): Promise<D
     return null;
   }
 
-  return row;
+  return {
+    user: row,
+    rawToken,
+    tokenHash,
+    expiresAt: row.session_expires_at,
+    source,
+  };
+}
+
+async function maybeExtendSession(
+  env: WorkerEnv,
+  session: AuthenticatedSession,
+  forceExtend = false
+): Promise<{ expiresAt: string; extended: boolean }> {
+  const remainingMs = new Date(session.expiresAt).getTime() - Date.now();
+  if (!forceExtend && remainingMs > SESSION_SLIDING_THRESHOLD_MS) {
+    return { expiresAt: session.expiresAt, extended: false };
+  }
+  const nextExpiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
+  await env.DB.prepare(`UPDATE sessions SET expires_at = ? WHERE token_hash = ?`)
+    .bind(nextExpiresAt, session.tokenHash)
+    .run();
+  return { expiresAt: nextExpiresAt, extended: true };
+}
+
+async function getAuthenticatedSession(
+  env: WorkerEnv,
+  request: Request
+): Promise<AuthenticatedSession | null> {
+  const bearer = parseBearerToken(request);
+  const cookie = parseCookieToken(request);
+
+  if (bearer) {
+    const found = await lookupSessionByToken(env, bearer, 'bearer');
+    if (found) return found;
+  }
+  if (cookie && cookie !== bearer) {
+    const found = await lookupSessionByToken(env, cookie, 'cookie');
+    if (found) return found;
+  }
+  return null;
+}
+
+async function getAuthenticatedUser(env: WorkerEnv, request: Request): Promise<DbUserRow | null> {
+  const session = await getAuthenticatedSession(env, request);
+  return session?.user ?? null;
 }
 
 function hasEnvAdminConfigured(env: WorkerEnv): boolean {
@@ -1066,10 +1148,10 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       return jsonResponse({ error: 'Failed to create admin account.' }, { status: 500, headers: cors });
     }
 
-    const rawToken = await createSession(env, request, row.id);
+    const { rawToken, expiresAt } = await createSession(env, request, row.id);
     const userPayload = await toPublicUser(env, row);
     return jsonResponse(
-      { user: userPayload },
+      { user: userPayload, sessionToken: rawToken, expiresAt },
       { status: 201, headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
     );
   }
@@ -1150,10 +1232,10 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       return jsonResponse({ error: 'Registration failed.' }, { status: 500, headers: cors });
     }
 
-    const rawToken = await createSession(env, request, row.id);
+    const { rawToken, expiresAt } = await createSession(env, request, row.id);
     const userPayload = await toPublicUser(env, row);
     return jsonResponse(
-      { user: userPayload },
+      { user: userPayload, sessionToken: rawToken, expiresAt },
       { status: 201, headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
     );
   }
@@ -1244,10 +1326,10 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
         return jsonResponse({ error: 'Unable to initialize admin session.' }, { status: 500, headers: cors });
       }
 
-      const rawToken = await createSession(env, request, adminRow.id);
+      const { rawToken, expiresAt } = await createSession(env, request, adminRow.id);
       const userPayload = await toPublicUser(env, adminRow);
       return jsonResponse(
-        { user: userPayload },
+        { user: userPayload, sessionToken: rawToken, expiresAt },
         { headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
       );
     }
@@ -1277,38 +1359,90 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       return jsonResponse({ error: 'Invalid credentials.' }, { status: 401, headers: cors });
     }
 
-    const rawToken = await createSession(env, request, row.id);
+    const { rawToken, expiresAt } = await createSession(env, request, row.id);
     const userPayload = await toPublicUser(env, row);
     return jsonResponse(
-      { user: userPayload },
+      { user: userPayload, sessionToken: rawToken, expiresAt },
       { headers: cors, setCookie: buildSessionCookie(request, rawToken, SESSION_TTL_SECONDS) }
     );
   }
 
   // ---------------------------------------------------------------------------
-  // AUTH: Current Session Check & Logout
+  // AUTH: Current Session Check, Explicit Sliding Refresh & Logout
   // ---------------------------------------------------------------------------
   if (path === '/api/auth/session' && method === 'GET') {
-    const rawToken = parseCookieToken(request);
-    const user = await getAuthenticatedUser(env, request);
-    if (!user) {
+    const hasCookieToken = Boolean(parseCookieToken(request));
+    const hasAnyToken = Boolean(extractAuthToken(request));
+    const session = await getAuthenticatedSession(env, request);
+    if (!session) {
       return jsonResponse(
         {
           user: null,
-          code: rawToken ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED',
-          error: rawToken ? 'Your session has expired. Please sign in again.' : 'Authentication required.',
+          code: hasAnyToken ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED',
+          error: hasAnyToken
+            ? 'Your session has expired. Please sign in again.'
+            : 'Authentication required.',
         },
-        { status: 401, headers: cors, setCookie: rawToken ? buildClearCookie(request) : undefined }
+        {
+          status: 401,
+          headers: cors,
+          setCookie: hasCookieToken ? buildClearCookie(request) : undefined,
+        }
       );
     }
-    const userPayload = await toPublicUser(env, user);
-    return jsonResponse({ user: userPayload }, { headers: cors });
+    const { expiresAt, extended } = await maybeExtendSession(env, session);
+    const userPayload = await toPublicUser(env, session.user);
+    return jsonResponse(
+      { user: userPayload, sessionToken: session.rawToken, expiresAt },
+      {
+        headers: cors,
+        setCookie:
+          extended || !hasCookieToken
+            ? buildSessionCookie(request, session.rawToken, SESSION_TTL_SECONDS)
+            : undefined,
+      }
+    );
+  }
+
+  if (path === '/api/auth/refresh' && method === 'POST') {
+    const hasCookieToken = Boolean(parseCookieToken(request));
+    const hasAnyToken = Boolean(extractAuthToken(request));
+    const session = await getAuthenticatedSession(env, request);
+    if (!session) {
+      return jsonResponse(
+        {
+          user: null,
+          code: hasAnyToken ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED',
+          error: hasAnyToken
+            ? 'Your session has expired. Please sign in again.'
+            : 'Authentication required.',
+        },
+        {
+          status: 401,
+          headers: cors,
+          setCookie: hasCookieToken ? buildClearCookie(request) : undefined,
+        }
+      );
+    }
+    const { expiresAt } = await maybeExtendSession(env, session, true);
+    const userPayload = await toPublicUser(env, session.user);
+    return jsonResponse(
+      { user: userPayload, sessionToken: session.rawToken, expiresAt, refreshed: true },
+      {
+        headers: cors,
+        setCookie: buildSessionCookie(request, session.rawToken, SESSION_TTL_SECONDS),
+      }
+    );
   }
 
   if (path === '/api/auth/logout' && method === 'POST') {
-    const rawToken = parseCookieToken(request);
-    if (rawToken) {
-      const tokenHash = await hashSessionToken(rawToken);
+    const cookieToken = parseCookieToken(request);
+    const bearerToken = parseBearerToken(request);
+    const tokens = new Set<string>();
+    if (cookieToken) tokens.add(cookieToken);
+    if (bearerToken) tokens.add(bearerToken);
+    for (const token of tokens) {
+      const tokenHash = await hashSessionToken(token);
       await env.DB.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(tokenHash).run();
     }
     return jsonResponse(
@@ -1781,7 +1915,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   if (path === '/api/media/init' && method === 'POST') {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
-      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+      return authFailedResponse(request, cors);
     }
     const isAdminUser = user.role === 'admin' && isAuthorizedAdminEmail(env, user.email);
     if (!isAdminUser && user.can_upload === 0) {
@@ -1872,7 +2006,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   if (userMediaChunkMatch && method === 'PUT') {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
-      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+      return authFailedResponse(request, cors);
     }
     const assetId = decodeURIComponent(userMediaChunkMatch[1]);
     const chunkIndex = Number(userMediaChunkMatch[2]);
@@ -1938,7 +2072,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   if (userMediaCompleteMatch && method === 'POST') {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
-      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+      return authFailedResponse(request, cors);
     }
     const assetId = decodeURIComponent(userMediaCompleteMatch[1]);
     const isAdminUser = user.role === 'admin' && isAuthorizedAdminEmail(env, user.email);
@@ -2081,7 +2215,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   if (path === '/api/videos' && method === 'POST') {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
-      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+      return authFailedResponse(request, cors);
     }
     const isAdminUser = user.role === 'admin' && isAuthorizedAdminEmail(env, user.email);
     if (!isAdminUser && user.can_upload === 0) {
@@ -2400,7 +2534,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   if (path === '/api/creator/posts' && method === 'GET') {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
-      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+      return authFailedResponse(request, cors);
     }
     const rows = await env.DB.prepare(
       `SELECT v.id, v.channel_id, v.title_en, v.title_bn, v.description_en, v.description_bn,
@@ -2475,7 +2609,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   if (creatorPostMatch && method === 'PATCH') {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
-      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+      return authFailedResponse(request, cors);
     }
     const postId = decodeURIComponent(creatorPostMatch[1]);
     const isAdminUser = user.role === 'admin' && isAuthorizedAdminEmail(env, user.email);
@@ -2599,7 +2733,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   if (creatorPostMatch && method === 'DELETE') {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
-      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+      return authFailedResponse(request, cors);
     }
     const postId = decodeURIComponent(creatorPostMatch[1]);
     const isAdminUser = user.role === 'admin' && isAuthorizedAdminEmail(env, user.email);
@@ -2980,7 +3114,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   if (path.startsWith('/api/admin/')) {
     const user = await getAuthenticatedUser(env, request);
     if (!user) {
-      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+      return authFailedResponse(request, cors);
     }
     if (user.role !== 'admin' || !isAuthorizedAdminEmail(env, user.email)) {
       return jsonResponse({ error: 'Access Denied.' }, { status: 403, headers: cors });
@@ -3759,7 +3893,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
 
     // Read-only Security & Session Health (NEVER exposes admin email, secrets, or tokens)
     if (path === '/api/admin/security' && method === 'GET') {
-      const currentRawToken = parseCookieToken(request);
+      const currentRawToken = extractAuthToken(request);
       const currentTokenHash = currentRawToken ? await hashSessionToken(currentRawToken) : null;
       const [activeSessionsRow, adminSessionsRow, adLockedRow] = await Promise.all([
         env.DB.prepare(
@@ -3801,9 +3935,9 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
 
     // Revoke all other sessions while preserving the current admin session
     if (path === '/api/admin/security/revoke-other-sessions' && method === 'POST') {
-      const currentRawToken = parseCookieToken(request);
+      const currentRawToken = extractAuthToken(request);
       if (!currentRawToken) {
-        return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+        return authFailedResponse(request, cors);
       }
       const currentTokenHash = await hashSessionToken(currentRawToken);
       const res = await env.DB.prepare(`DELETE FROM sessions WHERE token_hash != ?`)

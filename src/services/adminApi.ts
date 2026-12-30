@@ -213,6 +213,7 @@ export const adminApi = {
     apiRequest<{ video: AdminVideoRow }>(API_CONFIG.endpoints.videos.create, {
       method: 'POST',
       body: payload,
+      timeoutMs: 30000,
     }),
   updateVideo: (
     id: string,

@@ -50,6 +50,8 @@ export function DeviceImageUploader({
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [localPreview, setLocalPreview] = useState<string | null>(null);
+  const [failedFile, setFailedFile] = useState<File | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -57,12 +59,37 @@ export function DeviceImageUploader({
     };
   }, [localPreview]);
 
+  const performUpload = async (file: File) => {
+    setUploading(true);
+    setProgress(0);
+    setUploadError(null);
+
+    try {
+      const asset = await uploadMediaFile(file, assetType, (pct) => setProgress(pct));
+      setFailedFile(null);
+      setUploadError(null);
+      onUploaded({ id: asset.id, url: asset.url, fileName: asset.fileName });
+      pushToast({ variant: 'success', title: `${label} uploaded` });
+    } catch (uploadErr) {
+      const msg = uploadErr instanceof Error ? uploadErr.message : 'Image upload failed.';
+      setFailedFile(file);
+      setUploadError(msg);
+      pushToast({
+        variant: 'error',
+        title: msg,
+      });
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     const err = validateImageFile(file);
     if (err) {
+      setUploadError(err);
       pushToast({ variant: 'error', title: err });
       return;
     }
@@ -70,22 +97,7 @@ export function DeviceImageUploader({
     if (localPreview) URL.revokeObjectURL(localPreview);
     const objUrl = URL.createObjectURL(file);
     setLocalPreview(objUrl);
-    setUploading(true);
-    setProgress(0);
-
-    try {
-      const asset = await uploadMediaFile(file, assetType, (pct) => setProgress(pct));
-      onUploaded({ id: asset.id, url: asset.url, fileName: asset.fileName });
-      pushToast({ variant: 'success', title: `${label} uploaded` });
-    } catch (uploadErr) {
-      setLocalPreview(null);
-      pushToast({
-        variant: 'error',
-        title: uploadErr instanceof Error ? uploadErr.message : 'Image upload failed.',
-      });
-    } finally {
-      setUploading(false);
-    }
+    await performUpload(file);
   };
 
   const shownUrl = localPreview || (isSafeImageSrc(previewUrl) ? previewUrl : undefined);
@@ -121,6 +133,24 @@ export function DeviceImageUploader({
           </div>
         )}
       </div>
+      {uploadError && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#D90429]/40 bg-[#D90429]/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#FF1E42]" />
+            <span className="truncate">{uploadError}</span>
+          </span>
+          {failedFile && !uploading && (
+            <button
+              type="button"
+              onClick={() => void performUpload(failedFile)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#FF1E42]/40 bg-[#FF1E42]/15 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#FF1E42]/30"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Retry
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

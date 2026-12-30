@@ -28,6 +28,7 @@ export const API_CONFIG = {
       register: '/api/auth/register',
       logout: '/api/auth/logout',
       me: '/api/auth/session',
+      refresh: '/api/auth/refresh',
       adminSetupStatus: '/api/auth/admin-setup-status',
       setupAdmin: '/api/auth/setup-admin',
     },
