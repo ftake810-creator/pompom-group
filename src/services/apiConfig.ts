@@ -41,10 +41,15 @@ export const API_CONFIG = {
     // Public catalog & user interactions
     settings: '/api/settings',
     media: (id: string) => `/api/media/${encodeURIComponent(id)}`,
+    mediaInit: '/api/media/init',
+    mediaChunk: (id: string, index: number) =>
+      `/api/media/${encodeURIComponent(id)}/chunk/${index}`,
+    mediaComplete: (id: string) => `/api/media/${encodeURIComponent(id)}/complete`,
     videos: {
       list: '/api/videos',
       create: '/api/videos',
       detail: (id: string) => `/api/videos/${encodeURIComponent(id)}`,
+      view: (id: string) => `/api/videos/${encodeURIComponent(id)}/view`,
       parts: (id: string) => `/api/videos/${encodeURIComponent(id)}/parts`,
       ads: (id: string) => `/api/videos/${encodeURIComponent(id)}/ads`,
       streamToken: (id: string) => `/api/videos/${encodeURIComponent(id)}/stream-token`,
@@ -56,6 +61,7 @@ export const API_CONFIG = {
 
     // Five-ad link-visit unlock flow (recorded transparently on D1)
     adUnlock: {
+      startStep: '/api/ad-unlock/step/start',
       verifyStep: '/api/ad-unlock/step/verify',
       sessionStatus: (videoId: string) => `/api/ad-unlock/session/${encodeURIComponent(videoId)}`,
     },
@@ -81,10 +87,13 @@ export const API_CONFIG = {
       videos: '/api/admin/videos',
       video: (id: string) => `/api/admin/videos/${encodeURIComponent(id)}`,
       users: '/api/admin/users',
+      deleteUser: (id: string) => `/api/admin/users/${encodeURIComponent(id)}`,
       updateUserStatus: (id: string) => `/api/admin/users/${encodeURIComponent(id)}/status`,
       updateUserUploadPermission: (id: string) =>
         `/api/admin/users/${encodeURIComponent(id)}/upload-permission`,
       userVideos: (id: string) => `/api/admin/users/${encodeURIComponent(id)}/videos`,
+      creators: '/api/admin/creators',
+      creatorStatus: (id: string) => `/api/admin/creators/${encodeURIComponent(id)}/status`,
       ads: '/api/admin/ads',
       adsSummary: '/api/admin/ads/summary',
       banners: '/api/admin/banners',
@@ -92,6 +101,8 @@ export const API_CONFIG = {
       settings: '/api/admin/settings',
       databaseStatus: '/api/admin/database-status',
       databaseVerify: '/api/admin/database-verify',
+      security: '/api/admin/security',
+      revokeOtherSessions: '/api/admin/security/revoke-other-sessions',
     },
   },
 } as const;

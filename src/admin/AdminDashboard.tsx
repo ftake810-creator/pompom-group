@@ -3,19 +3,23 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Activity,
   ArrowLeft,
+  BarChart3,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Database,
-  Film,
   HardDrive,
   Image,
+  ImagePlus,
   Images,
+  LayoutGrid,
+  Lock,
   LogOut,
   Menu,
-  MonitorPlay,
   Settings,
+  ShieldCheck,
   Smartphone,
-  UploadCloud,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -33,24 +37,31 @@ import {
   AdminThumbnailsPage,
 } from './AdminVideoAndBannerTools';
 import {
+  AdminAdsManagementPage,
   AdminAdsReadOnlyPage,
   AdminAppSettingsPage,
   AdminUsersPage,
   AdminWebsiteSettingsPage,
 } from './AdminAdsAndSettings';
+import { AdminCreatorsPage } from './AdminCreatorsPage';
+import { AdminSecurityPage } from './AdminSecurityPage';
 
 type AdminSection =
   | 'status'
-  | 'storage'
+  | 'users'
   | 'upload'
   | 'videos'
-  | 'users'
+  | 'pending-posts'
+  | 'creators'
+  | 'ads-manage'
   | 'ads'
   | 'banners'
   | 'thumbnails'
-  | 'app-settings'
   | 'settings'
-  | 'database';
+  | 'app-settings'
+  | 'storage'
+  | 'database'
+  | 'security';
 
 interface SidebarItem {
   id: AdminSection | 'logout';
@@ -63,45 +74,59 @@ interface SidebarItem {
 const ADMIN_SIDEBAR_ITEMS: SidebarItem[] = [
   {
     id: 'status',
-    label: 'Status',
-    shortLabel: 'Status',
-    description: 'Live platform metrics & health summary',
+    label: 'Overview',
+    shortLabel: 'Overview',
+    description: 'Users, posts, ad visits, content views & storage',
     icon: Activity,
-  },
-  {
-    id: 'storage',
-    label: 'Storage',
-    shortLabel: 'Storage',
-    description: 'Actual media usage, quota & file cleanup',
-    icon: HardDrive,
-  },
-  {
-    id: 'upload',
-    label: 'Upload Video',
-    shortLabel: 'Upload',
-    description: 'Direct device upload with 1–10 parts',
-    icon: UploadCloud,
-  },
-  {
-    id: 'videos',
-    label: 'Manage Videos',
-    shortLabel: 'Videos',
-    description: 'Search, edit, publish, approve or delete',
-    icon: Film,
   },
   {
     id: 'users',
     label: 'User Management',
     shortLabel: 'Users',
-    description: 'Accounts, upload permissions & user videos',
+    description: 'Search, suspend, upload permissions & delete users',
     icon: Users,
   },
   {
+    id: 'upload',
+    label: 'Create Post',
+    shortLabel: 'Create',
+    description: 'Upload single image post with 5 auto ads',
+    icon: ImagePlus,
+  },
+  {
+    id: 'videos',
+    label: 'Manage Posts',
+    shortLabel: 'Posts',
+    description: 'View, edit, publish, unpublish or delete posts',
+    icon: LayoutGrid,
+  },
+  {
+    id: 'pending-posts',
+    label: 'Pending Posts',
+    shortLabel: 'Pending',
+    description: 'Review creator submissions awaiting approval',
+    icon: Clock,
+  },
+  {
+    id: 'creators',
+    label: 'Creator Management',
+    shortLabel: 'Creators',
+    description: 'Approve, verify, or suspend creator profiles',
+    icon: UserCheck,
+  },
+  {
+    id: 'ads-manage',
+    label: 'Advertisement Management',
+    shortLabel: 'Ad Pool',
+    description: 'Read-only locked 11-URL advertisement pool overview',
+    icon: Lock,
+  },
+  {
     id: 'ads',
-    label: 'Advertisement Settings',
-    shortLabel: 'Ads',
-    description: 'Protected read-only 11-link auto system',
-    icon: MonitorPlay,
+    label: 'Advertisement Statistics',
+    shortLabel: 'Ad Stats',
+    description: 'Read-only slot visit breakdown (raw URLs hidden)',
+    icon: BarChart3,
   },
   {
     id: 'banners',
@@ -114,8 +139,15 @@ const ADMIN_SIDEBAR_ITEMS: SidebarItem[] = [
     id: 'thumbnails',
     label: 'Thumbnail Management',
     shortLabel: 'Thumbs',
-    description: 'Replace thumbnails & clean unused images',
+    description: 'Replace post images & clean unused assets',
     icon: Images,
+  },
+  {
+    id: 'settings',
+    label: 'Website Settings',
+    shortLabel: 'Settings',
+    description: 'Branding, sections, age gate & upload policy',
+    icon: Settings,
   },
   {
     id: 'app-settings',
@@ -125,11 +157,11 @@ const ADMIN_SIDEBAR_ITEMS: SidebarItem[] = [
     icon: Smartphone,
   },
   {
-    id: 'settings',
-    label: 'Website Settings',
-    shortLabel: 'Settings',
-    description: 'Branding, sections, age gate & security',
-    icon: Settings,
+    id: 'storage',
+    label: 'Storage Status',
+    shortLabel: 'Storage',
+    description: 'Actual media usage, quota, R2 guide & file cleanup',
+    icon: HardDrive,
   },
   {
     id: 'database',
@@ -137,6 +169,13 @@ const ADMIN_SIDEBAR_ITEMS: SidebarItem[] = [
     shortLabel: 'Database',
     description: 'Cloudflare D1 table readiness & row counts',
     icon: Database,
+  },
+  {
+    id: 'security',
+    label: 'Security Settings',
+    shortLabel: 'Security',
+    description: 'Admin privacy checks, cookie policy & sessions',
+    icon: ShieldCheck,
   },
   {
     id: 'logout',
@@ -147,42 +186,52 @@ const ADMIN_SIDEBAR_ITEMS: SidebarItem[] = [
   },
 ];
 
-const MOBILE_QUICK_NAV: AdminSection[] = ['status', 'upload', 'videos', 'storage', 'users'];
+const MOBILE_QUICK_NAV: AdminSection[] = ['status', 'upload', 'pending-posts', 'videos', 'users'];
 
 const SECTION_SLUG_MAP: Record<string, AdminSection> = {
   status: 'status',
   overview: 'status',
   dashboard: 'status',
-  storage: 'storage',
-  upload: 'upload',
-  'upload-video': 'upload',
-  videos: 'videos',
-  'manage-videos': 'videos',
-  approvals: 'videos',
-  premium: 'videos',
   users: 'users',
   'user-management': 'users',
-  creators: 'users',
+  upload: 'upload',
+  'create-post': 'upload',
+  'upload-video': 'upload',
+  videos: 'videos',
+  posts: 'videos',
+  'manage-posts': 'videos',
+  'manage-videos': 'videos',
+  premium: 'videos',
+  'pending-posts': 'pending-posts',
+  pending: 'pending-posts',
+  approvals: 'pending-posts',
+  creators: 'creators',
+  'creator-management': 'creators',
+  'ads-manage': 'ads-manage',
+  'advertisement-management': 'ads-manage',
+  'ad-groups': 'ads-manage',
+  ad_groups: 'ads-manage',
   ads: 'ads',
   advertisements: 'ads',
-  'ad-groups': 'ads',
-  ad_groups: 'ads',
+  'advertisement-statistics': 'ads',
   'ad-analytics': 'ads',
   ad_analytics: 'ads',
   banners: 'banners',
   branding: 'banners',
   thumbnails: 'thumbnails',
   thumbnail: 'thumbnails',
+  settings: 'settings',
+  'website-settings': 'settings',
+  age: 'settings',
   'app-settings': 'app-settings',
   app_settings: 'app-settings',
   app: 'app-settings',
-  settings: 'settings',
-  'website-settings': 'settings',
-  security: 'settings',
-  age: 'settings',
+  storage: 'storage',
   database: 'database',
   'database-status': 'database',
   db: 'database',
+  security: 'security',
+  'security-settings': 'security',
 };
 
 export function AdminDashboard() {
@@ -223,7 +272,6 @@ export function AdminDashboard() {
 
   const renderSidebarNav = (collapsed: boolean, isMobile = false) => (
     <div className="flex h-full flex-col bg-[#0A0F1D]">
-      {/* Sidebar Header */}
       <div
         className={`flex h-16 shrink-0 items-center border-b border-white/[0.08] ${
           collapsed && !isMobile ? 'justify-center px-2' : 'justify-between px-4'
@@ -232,7 +280,7 @@ export function AdminDashboard() {
         {collapsed && !isMobile ? (
           <Link
             to="/admin"
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#D90429] to-[#FF1E42] text-xs font-black tracking-tight text-white shadow-[0_8px_20px_-8px_rgba(255,30,66,0.7)]"
+            className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#D90429] to-[#FF1E42] text-xs font-black tracking-tight text-white"
             aria-label="POM POM GROUP Admin"
           >
             PP
@@ -258,11 +306,7 @@ export function AdminDashboard() {
         )}
       </div>
 
-      {/* Exact 12 Menu Items */}
-      <nav
-        aria-label="Admin Navigation"
-        className="flex-1 overflow-y-auto px-2.5 py-3 space-y-1"
-      >
+      <nav aria-label="Admin Navigation" className="flex-1 space-y-1 overflow-y-auto px-2.5 py-3">
         {ADMIN_SIDEBAR_ITEMS.map((item) => {
           const Icon = item.icon;
           const isLogout = item.id === 'logout';
@@ -275,15 +319,13 @@ export function AdminDashboard() {
               title={collapsed && !isMobile ? item.label : undefined}
               onClick={() => (isLogout ? void handleLogout() : goTo(item.id))}
               className={`group flex w-full items-center rounded-xl text-left text-[13px] font-medium transition-all ${
-                collapsed && !isMobile
-                  ? 'justify-center px-2 py-2.5'
-                  : 'gap-3 px-3 py-2.5'
+                collapsed && !isMobile ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2.5'
               } ${
                 active
-                  ? 'bg-gradient-to-r from-[#D90429]/25 to-[#FF1E42]/10 text-white shadow-[inset_3px_0_0_#FF1E42]'
+                  ? 'border border-[#FF1E42]/30 bg-gradient-to-r from-[#D90429]/22 to-[#FF1E42]/10 text-white'
                   : isLogout
                     ? 'mt-2 border-t border-white/[0.06] pt-3 text-[#FF6B85] hover:bg-[#FF1E42]/10 hover:text-[#FF3B5C]'
-                    : 'text-[#94A3B8] hover:bg-white/[0.05] hover:text-white'
+                    : 'border border-transparent text-[#94A3B8] hover:bg-white/[0.05] hover:text-white'
               }`}
             >
               <Icon
@@ -295,15 +337,12 @@ export function AdminDashboard() {
                       : 'text-[#64748B] group-hover:text-[#CBD5E1]'
                 }`}
               />
-              {(!collapsed || isMobile) && (
-                <span className="truncate">{item.label}</span>
-              )}
+              {(!collapsed || isMobile) && <span className="truncate">{item.label}</span>}
             </button>
           );
         })}
       </nav>
 
-      {/* Sidebar Footer */}
       <div className="shrink-0 space-y-2 border-t border-white/[0.08] p-3">
         <Link
           to="/"
@@ -323,11 +362,7 @@ export function AdminDashboard() {
             className="flex h-8 w-full items-center justify-center rounded-lg text-[#64748B] transition-colors hover:bg-white/[0.05] hover:text-white"
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            {collapsed ? (
-              <ChevronRight className="h-4 w-4" />
-            ) : (
-              <ChevronLeft className="h-4 w-4" />
-            )}
+            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
           </button>
         )}
       </div>
@@ -336,7 +371,6 @@ export function AdminDashboard() {
 
   return (
     <div className="flex min-h-screen w-full overflow-x-clip bg-[#060912] text-white">
-      {/* Desktop Sidebar */}
       <aside
         className={`hidden shrink-0 border-r border-white/[0.08] bg-[#0A0F1D] transition-[width] duration-200 lg:block ${
           sidebarCollapsed ? 'w-[72px]' : 'w-64'
@@ -345,23 +379,20 @@ export function AdminDashboard() {
         <div className="sticky top-0 h-screen">{renderSidebarNav(sidebarCollapsed, false)}</div>
       </aside>
 
-      {/* Mobile Slide-Out Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true">
           <div
             className="fixed inset-0 bg-black/80 backdrop-blur-sm"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="fixed inset-y-0 left-0 w-72 max-w-[85vw] border-r border-[#FF1E42]/25 bg-[#0A0F1D] shadow-[16px_0_48px_rgba(0,0,0,0.8)]">
+          <aside className="fixed inset-y-0 left-0 w-72 max-w-[85vw] border-r border-[#FF1E42]/25 bg-[#0A0F1D]">
             {renderSidebarNav(false, true)}
           </aside>
         </div>
       )}
 
-      {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Header */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0A0F1D]/95 px-3 backdrop-blur-md shadow-[0_1px_0_rgba(255,30,66,0.12)] sm:h-16 sm:px-5 lg:px-6">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0A0F1D]/95 px-3 backdrop-blur-md sm:h-16 sm:px-5 lg:px-6">
           <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
               type="button"
@@ -386,10 +417,10 @@ export function AdminDashboard() {
               <button
                 type="button"
                 onClick={() => goTo('upload')}
-                className="hidden min-h-[36px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-3.5 text-xs font-semibold text-white shadow-[0_6px_16px_-6px_rgba(255,30,66,0.6)] transition hover:brightness-110 sm:inline-flex"
+                className="hidden min-h-[36px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-3.5 text-xs font-semibold text-white transition hover:brightness-110 sm:inline-flex"
               >
-                <UploadCloud className="h-3.5 w-3.5" />
-                Upload Video
+                <ImagePlus className="h-3.5 w-3.5" />
+                Create New Post
               </button>
             )}
             <Link
@@ -411,23 +442,37 @@ export function AdminDashboard() {
           </div>
         </header>
 
-        {/* Active Section Workspace */}
         <main className="min-w-0 flex-1 p-3 pb-24 sm:p-5 sm:pb-24 lg:p-6 lg:pb-8">
           {section === 'status' && <AdminStatusPage onNavigate={goTo} />}
-          {section === 'storage' && <AdminStoragePage />}
-          {section === 'upload' && <AdminUploadPage onPublished={() => goTo('videos')} />}
-          {section === 'videos' && <AdminManageVideosPage onUploadClick={() => goTo('upload')} />}
           {section === 'users' && <AdminUsersPage />}
+          {section === 'upload' && <AdminUploadPage onPublished={() => goTo('videos')} />}
+          {section === 'videos' && (
+            <AdminManageVideosPage
+              key="all-posts"
+              initialFilter="all"
+              onUploadClick={() => goTo('upload')}
+            />
+          )}
+          {section === 'pending-posts' && (
+            <AdminManageVideosPage
+              key="pending-posts"
+              initialFilter="pending"
+              onUploadClick={() => goTo('upload')}
+            />
+          )}
+          {section === 'creators' && <AdminCreatorsPage />}
+          {section === 'ads-manage' && <AdminAdsManagementPage />}
           {section === 'ads' && <AdminAdsReadOnlyPage />}
           {section === 'banners' && <AdminBannersPage />}
           {section === 'thumbnails' && <AdminThumbnailsPage />}
-          {section === 'app-settings' && <AdminAppSettingsPage />}
           {section === 'settings' && <AdminWebsiteSettingsPage />}
+          {section === 'app-settings' && <AdminAppSettingsPage />}
+          {section === 'storage' && <AdminStoragePage />}
           {section === 'database' && <AdminDatabasePage />}
+          {section === 'security' && <AdminSecurityPage />}
         </main>
       </div>
 
-      {/* Mobile Bottom Quick-Nav */}
       <nav
         aria-label="Admin Quick Navigation"
         className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-white/[0.08] bg-[#0A0F1D]/95 backdrop-blur-md lg:hidden"
@@ -446,7 +491,7 @@ export function AdminDashboard() {
               }`}
             >
               <Icon className={`h-4 w-4 ${active ? 'text-[#FF3B5C]' : 'text-[#64748B]'}`} />
-              <span className="truncate max-w-full">{item.shortLabel}</span>
+              <span className="max-w-full truncate">{item.shortLabel}</span>
             </button>
           );
         })}

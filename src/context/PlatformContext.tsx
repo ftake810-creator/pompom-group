@@ -1,18 +1,10 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   DEMO_AD_GROUPS,
   DEMO_ADS,
   DEMO_CATEGORIES,
-  DEMO_COMMENTS,
-  DEMO_CREATORS,
-  DEMO_NOTIFICATIONS,
-  DEMO_PAYMENTS,
   DEMO_PLANS,
-  DEMO_REPORTS,
   DEMO_SITE_SETTINGS,
-  DEMO_TRANSACTIONS,
-  DEMO_CATALOG_USERS,
-  DEMO_VIDEOS,
 } from '../services/demoData';
 import { API_CONFIG } from '../services/apiConfig';
 import { apiRequest } from '../services/apiClient';
@@ -43,9 +35,85 @@ import type {
   VideoItem,
 } from '../types';
 
+interface ApiVideoPayload {
+  id: string;
+  channelId: string;
+  creatorName: string;
+  creatorHandle?: string;
+  titleEn: string;
+  titleBn?: string;
+  descriptionEn?: string;
+  descriptionBn?: string;
+  thumbnailUrl?: string;
+  bannerUrl?: string;
+  durationSec?: number;
+  views?: number;
+  likes?: number;
+  categorySlug?: string;
+  accessType?: 'free' | 'ad_gated' | 'premium';
+  priceBdt?: number;
+  ageRestricted?: boolean;
+  status?: ContentStatus;
+  featuredHero?: boolean;
+  partsCount?: number;
+  assignedAdsCount?: number;
+  contentType?: 'image_post' | 'video';
+  uploadDate?: string;
+}
+
+const FALLBACK_GRADIENTS = [
+  'from-[#260812] via-[#101627] to-[#060912]',
+  'from-[#1E0C1D] via-[#0F1524] to-[#060912]',
+  'from-[#2B0A15] via-[#12192C] to-[#060912]',
+  'from-[#1B1228] via-[#0D1322] to-[#060912]',
+];
+
+function mapApiVideoToItem(row: ApiVideoPayload, idx: number, savedAdsMap: Record<string, string[]>): VideoItem {
+  const savedAds = savedAdsMap[row.id];
+  const assignedAdUrls =
+    savedAds && savedAds.length === ADS_PER_VIDEO
+      ? savedAds
+      : selectConsistentAdUrlsForVideo(row.id, ADS_PER_VIDEO);
+  const accessType =
+    row.accessType === 'premium' || row.accessType === 'free' ? row.accessType : 'ad_gated';
+  return {
+    id: row.id,
+    titleEn: row.titleEn,
+    titleBn: row.titleBn || row.titleEn,
+    descriptionEn: row.descriptionEn || '',
+    descriptionBn: row.descriptionBn || row.descriptionEn || '',
+    thumbnailUrl: row.thumbnailUrl ?? row.bannerUrl,
+    bannerUrl: row.bannerUrl ?? row.thumbnailUrl,
+    fallbackGradient: FALLBACK_GRADIENTS[idx % FALLBACK_GRADIENTS.length],
+    durationSec: Number(row.durationSec ?? 0),
+    views: Number(row.views ?? 0),
+    likes: Number(row.likes ?? 0),
+    uploadDate: row.uploadDate || new Date().toISOString().slice(0, 10),
+    categorySlug: row.categorySlug || 'entertainment',
+    channelId: row.channelId,
+    creatorName: row.creatorName || 'POM POM GROUP',
+    hd: true,
+    qualityOptions: [],
+    accessType,
+    priceBdt: row.priceBdt,
+    downloadAllowed: false,
+    ageRestricted: Boolean(row.ageRestricted),
+    adGroupId: 'grp-standard',
+    assignedAdUrls,
+    status: row.status ?? 'approved',
+    featuredHero: Boolean(row.featuredHero),
+    trending: Number(row.views ?? 0) > 0,
+    commentsCount: 0,
+    consentDeclared: true,
+    contentType: row.contentType === 'video' ? 'video' : 'image_post',
+    protectedStreamRequired: accessType !== 'free',
+  };
+}
+
 interface PlatformContextValue {
   // Catalog & entities
   videos: VideoItem[];
+  isCatalogLoading: boolean;
   categories: CategoryItem[];
   channels: CreatorChannel[];
   users: UserProfile[];
@@ -58,8 +126,10 @@ interface PlatformContextValue {
   reports: ContentReport[];
   notifications: NotificationItem[];
   siteSettings: SiteSettings;
+  refreshCatalog: () => Promise<void>;
+  updateVideoViewsLocal: (videoId: string, views: number) => void;
 
-  // User interactions (client-side preview state)
+  // User interactions (persisted locally for preferences/guest unlocks)
   likedVideoIds: string[];
   savedVideoIds: string[];
   watchHistoryIds: string[];
@@ -94,7 +164,7 @@ interface PlatformContextValue {
   createChannel: (channel: Omit<CreatorChannel, 'id' | 'subscribers' | 'totalViews' | 'videosCount' | 'status' | 'verified' | 'createdAt'>) => void;
   uploadVideo: (video: Omit<VideoItem, 'id' | 'views' | 'likes' | 'commentsCount' | 'status' | 'uploadDate'>) => void;
 
-  // Admin actions (UI preview mutations; require live Worker role verification in production)
+  // Admin actions
   updateUserStatus: (userId: string, status: AccountStatus) => void;
   toggleUserUploadPermission: (userId: string) => void;
   updateChannelStatus: (channelId: string, status: AccountStatus) => void;
@@ -122,11 +192,11 @@ const PlatformContext = createContext<PlatformContextValue | undefined>(undefine
 const AGE_KEY = 'ppg_age_confirmed_v1';
 const UNLOCK_KEY = 'ppg_unlocked_videos_v1';
 const VIDEO_ADS_KEY = 'ppg_video_ads_v1';
-const UPLOADED_VIDEOS_KEY = 'ppg_uploaded_videos_v1';
-const VIDEO_EDITS_KEY = 'ppg_video_edits_v1';
 const SITE_SETTINGS_KEY = 'ppg_site_settings_v1';
-const ADS_LIST_KEY = 'ppg_ads_list_v1';
-const USERS_META_KEY = 'ppg_users_meta_v1';
+const LIKED_KEY = 'ppg_liked_posts_v1';
+const SAVED_KEY = 'ppg_saved_posts_v1';
+const HISTORY_KEY = 'ppg_view_history_v1';
+const SUBS_KEY = 'ppg_subscribed_channels_v1';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -150,7 +220,9 @@ function normalizeVideoAdsMap(map: Record<string, string[]>): Record<string, str
   const safe: Record<string, string[]> = {};
   for (const [id, urls] of Object.entries(map ?? {})) {
     if (Array.isArray(urls)) {
-      const cleaned = Array.from(new Set(urls.filter((u): u is string => typeof u === 'string' && u.startsWith('https://'))));
+      const cleaned = Array.from(
+        new Set(urls.filter((u): u is string => typeof u === 'string' && u.startsWith('https://')))
+      );
       if (cleaned.length > 0) {
         safe[id] = cleaned.slice(0, ADS_PER_VIDEO);
       }
@@ -159,73 +231,44 @@ function normalizeVideoAdsMap(map: Record<string, string[]>): Record<string, str
   return safe;
 }
 
-function ensureVideosHaveAds(list: VideoItem[], savedMap: Record<string, string[]>): VideoItem[] {
-  return list.map((video) => {
-    const saved = savedMap[video.id];
-    const existing = Array.isArray(video.assignedAdUrls) && video.assignedAdUrls.length === ADS_PER_VIDEO
-      ? video.assignedAdUrls
-      : saved && saved.length === ADS_PER_VIDEO
-        ? saved
-        : selectConsistentAdUrlsForVideo(video.id, ADS_PER_VIDEO);
-    return {
-      ...video,
-      assignedAdUrls: existing,
-    };
-  });
-}
-
 export function PlatformProvider({ children }: { children: React.ReactNode }) {
-  const [videos, setVideos] = useState<VideoItem[]>(() => {
-    const savedMap = normalizeVideoAdsMap(readJsonStorage<Record<string, string[]>>(VIDEO_ADS_KEY, {}));
-    const savedUploads = readJsonStorage<VideoItem[]>(UPLOADED_VIDEOS_KEY, []);
-    const savedEdits = readJsonStorage<Record<string, Partial<VideoItem>>>(VIDEO_EDITS_KEY, {});
-    const mergedUploads = Array.isArray(savedUploads) ? savedUploads : [];
-    const seen = new Set(mergedUploads.map((v) => v.id));
-    const combined = [...mergedUploads, ...DEMO_VIDEOS.filter((v) => !seen.has(v.id))].map((v) =>
-      savedEdits[v.id] ? { ...v, ...savedEdits[v.id] } : v
-    );
-    return ensureVideosHaveAds(combined, savedMap);
-  });
-  const [categories, setCategories] = useState<CategoryItem[]>(DEMO_CATEGORIES);
-  const [channels, setChannels] = useState<CreatorChannel[]>(DEMO_CREATORS);
-  const [users, setUsers] = useState<UserProfile[]>(() => {
-    const meta = readJsonStorage<Record<string, { status?: AccountStatus; canUpload?: boolean }>>(
-      USERS_META_KEY,
-      {}
-    );
-    return DEMO_CATALOG_USERS.map((u) => ({
-      ...u,
-      canUpload: meta[u.id]?.canUpload ?? u.canUpload ?? u.role !== 'user',
-      status: meta[u.id]?.status ?? u.status,
-    }));
-  });
-  const [comments, setComments] = useState<VideoComment[]>(DEMO_COMMENTS);
-  const [ads, setAds] = useState<AdSlot[]>(() => {
-    const saved = readJsonStorage<AdSlot[] | null>(ADS_LIST_KEY, null);
-    return Array.isArray(saved) && saved.length > 0 ? saved : DEMO_ADS;
-  });
+  const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [isCatalogLoading, setIsCatalogLoading] = useState<boolean>(true);
+  const [baseCategories, setBaseCategories] = useState<CategoryItem[]>(DEMO_CATEGORIES);
+  const [customChannels, setCustomChannels] = useState<CreatorChannel[]>([]);
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [comments, setComments] = useState<VideoComment[]>([]);
+  const [ads, setAds] = useState<AdSlot[]>(DEMO_ADS);
   const [adGroups, setAdGroups] = useState<AdGroup[]>(DEMO_AD_GROUPS);
   const [plans, setPlans] = useState<MembershipPlan[]>(DEMO_PLANS);
-  const [payments, setPayments] = useState<PaymentRecord[]>(DEMO_PAYMENTS);
-  const [transactions] = useState<TransactionRecord[]>(DEMO_TRANSACTIONS);
-  const [reports, setReports] = useState<ContentReport[]>(DEMO_REPORTS);
-  const [notifications, setNotifications] = useState<NotificationItem[]>(DEMO_NOTIFICATIONS);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [transactions] = useState<TransactionRecord[]>([]);
+  const [reports, setReports] = useState<ContentReport[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(() => {
     const saved = readJsonStorage<Partial<SiteSettings>>(SITE_SETTINGS_KEY, {});
     return {
       ...DEMO_SITE_SETTINGS,
       ...saved,
-      banners: Array.isArray(saved.banners) ? saved.banners : DEMO_SITE_SETTINGS.banners,
+      banners: Array.isArray(saved.banners) ? saved.banners : [],
       appDownload: saved.appDownload
         ? { ...DEMO_SITE_SETTINGS.appDownload!, ...saved.appDownload }
         : DEMO_SITE_SETTINGS.appDownload,
     };
   });
 
-  const [likedVideoIds, setLikedVideoIds] = useState<string[]>(['vid-3']);
-  const [savedVideoIds, setSavedVideoIds] = useState<string[]>(['vid-1', 'vid-5']);
-  const [watchHistoryIds, setWatchHistoryIds] = useState<string[]>(['vid-3', 'vid-4', 'vid-2']);
-  const [subscribedChannelIds, setSubscribedChannelIds] = useState<string[]>(['ch-1']);
+  const [likedVideoIds, setLikedVideoIds] = useState<string[]>(() =>
+    readJsonStorage<string[]>(LIKED_KEY, [])
+  );
+  const [savedVideoIds, setSavedVideoIds] = useState<string[]>(() =>
+    readJsonStorage<string[]>(SAVED_KEY, [])
+  );
+  const [watchHistoryIds, setWatchHistoryIds] = useState<string[]>(() =>
+    readJsonStorage<string[]>(HISTORY_KEY, [])
+  );
+  const [subscribedChannelIds, setSubscribedChannelIds] = useState<string[]>(() =>
+    readJsonStorage<string[]>(SUBS_KEY, [])
+  );
   const [unlockedSessions, setUnlockedSessions] = useState<Record<string, AdUnlockSession>>(() => {
     const raw = readJsonStorage<Record<string, AdUnlockSession>>(UNLOCK_KEY, {});
     const now = Date.now();
@@ -249,6 +292,91 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmOptions | null>(null);
+
+  const refreshCatalog = useCallback(async () => {
+    try {
+      const savedMap = normalizeVideoAdsMap(
+        readJsonStorage<Record<string, string[]>>(VIDEO_ADS_KEY, {})
+      );
+      const [videosRes, settingsRes] = await Promise.all([
+        apiRequest<{ videos?: ApiVideoPayload[] }>(API_CONFIG.endpoints.videos.list).catch(() => null),
+        apiRequest<{ settings?: Partial<SiteSettings> | null; banners?: SiteBanner[] }>(
+          API_CONFIG.endpoints.settings
+        ).catch(() => null),
+      ]);
+
+      if (videosRes && Array.isArray(videosRes.videos)) {
+        setVideos(videosRes.videos.map((row, idx) => mapApiVideoToItem(row, idx, savedMap)));
+      }
+
+      if (settingsRes) {
+        setSiteSettings((prev) => {
+          const next: SiteSettings = {
+            ...prev,
+            ...(settingsRes.settings ?? {}),
+            banners: Array.isArray(settingsRes.banners) ? settingsRes.banners : prev.banners,
+            appDownload: settingsRes.settings?.appDownload
+              ? { ...(prev.appDownload ?? DEMO_SITE_SETTINGS.appDownload!), ...settingsRes.settings.appDownload }
+              : prev.appDownload,
+          };
+          writeJsonStorage(SITE_SETTINGS_KEY, next);
+          return next;
+        });
+      }
+    } finally {
+      setIsCatalogLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCatalog();
+  }, [refreshCatalog]);
+
+  // Derive real category counts from live approved posts only
+  const categories = useMemo<CategoryItem[]>(() => {
+    const approved = videos.filter((v) => v.status === 'approved');
+    return baseCategories.map((cat) => ({
+      ...cat,
+      videoCount:
+        cat.slug === 'trending'
+          ? approved.length
+          : approved.filter((v) => v.categorySlug === cat.slug).length,
+    }));
+  }, [baseCategories, videos]);
+
+  // Derive real creator channels from live approved posts (plus any pending creator applications)
+  const channels = useMemo<CreatorChannel[]>(() => {
+    const map = new Map<string, CreatorChannel>();
+    for (const v of videos) {
+      if (v.status !== 'approved') continue;
+      const existing = map.get(v.channelId);
+      if (existing) {
+        existing.videosCount += 1;
+        existing.totalViews += v.views;
+      } else {
+        map.set(v.channelId, {
+          id: v.channelId,
+          ownerId: v.channelId,
+          name: v.creatorName || 'POM POM GROUP',
+          handle: `@${(v.creatorName || 'creator').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18) || 'creator'}`,
+          description: '',
+          bannerUrl: v.thumbnailUrl,
+          accentTone: 'from-[#D90429] to-[#260812]',
+          subscribers: 0,
+          totalViews: v.views,
+          videosCount: 1,
+          status: 'active',
+          verified: false,
+          createdAt: v.uploadDate,
+          consentDeclared: true,
+        });
+      }
+    }
+    for (const c of customChannels) {
+      if (!map.has(c.id)) map.set(c.id, c);
+    }
+    return Array.from(map.values());
+  }, [videos, customChannels]);
 
   const setAgeVerified = (ok: boolean) => {
     setAgeVerifiedState(ok);
@@ -275,11 +403,17 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const requestConfirm = (options: ConfirmOptions) => setConfirmDialog(options);
   const closeConfirm = () => setConfirmDialog(null);
 
+  const updateVideoViewsLocal = useCallback((videoId: string, views: number) => {
+    setVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, views } : v)));
+  }, []);
+
   const toggleLikeVideo = (videoId: string) => {
     const alreadyLiked = likedVideoIds.includes(videoId);
-    setLikedVideoIds((prev) =>
-      alreadyLiked ? prev.filter((id) => id !== videoId) : [...prev, videoId]
-    );
+    setLikedVideoIds((prev) => {
+      const next = alreadyLiked ? prev.filter((id) => id !== videoId) : [...prev, videoId];
+      writeJsonStorage(LIKED_KEY, next);
+      return next;
+    });
     setVideos((prev) =>
       prev.map((v) =>
         v.id === videoId ? { ...v, likes: Math.max(0, v.likes + (alreadyLiked ? -1 : 1)) } : v
@@ -289,9 +423,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
   const toggleSaveVideo = (videoId: string) => {
     const alreadySaved = savedVideoIds.includes(videoId);
-    setSavedVideoIds((prev) =>
-      alreadySaved ? prev.filter((id) => id !== videoId) : [videoId, ...prev]
-    );
+    setSavedVideoIds((prev) => {
+      const next = alreadySaved ? prev.filter((id) => id !== videoId) : [videoId, ...prev];
+      writeJsonStorage(SAVED_KEY, next);
+      return next;
+    });
     pushToast({
       variant: 'success',
       title: alreadySaved ? 'Removed from saved list' : 'Saved for later',
@@ -299,24 +435,23 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const recordWatchHistory = (videoId: string) => {
-    setWatchHistoryIds((prev) => [videoId, ...prev.filter((id) => id !== videoId)].slice(0, 30));
+    setWatchHistoryIds((prev) => {
+      const next = [videoId, ...prev.filter((id) => id !== videoId)].slice(0, 30);
+      writeJsonStorage(HISTORY_KEY, next);
+      return next;
+    });
   };
 
   const toggleSubscribeChannel = (channelId: string) => {
     const already = subscribedChannelIds.includes(channelId);
-    setSubscribedChannelIds((prev) =>
-      already ? prev.filter((id) => id !== channelId) : [...prev, channelId]
-    );
-    setChannels((prev) =>
-      prev.map((c) =>
-        c.id === channelId
-          ? { ...c, subscribers: Math.max(0, c.subscribers + (already ? -1 : 1)) }
-          : c
-      )
-    );
+    setSubscribedChannelIds((prev) => {
+      const next = already ? prev.filter((id) => id !== channelId) : [...prev, channelId];
+      writeJsonStorage(SUBS_KEY, next);
+      return next;
+    });
     pushToast({
       variant: 'info',
-      title: already ? 'Unsubscribed from channel' : 'Subscribed to channel',
+      title: already ? 'Unfollowed creator' : 'Following creator',
     });
   };
 
@@ -328,7 +463,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       videoId,
       userId,
       authorName,
-      authorTone: 'from-[#ED073B] to-[#3B0816]',
+      authorTone: 'from-[#D90429] to-[#260812]',
       content: trimmed,
       createdAt: new Date().toISOString().slice(0, 10),
       likes: 0,
@@ -378,7 +513,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     ).slice(0, ADS_PER_VIDEO);
     if (uniqueUrls.length === 0) return;
 
-    const currentMap = normalizeVideoAdsMap(readJsonStorage<Record<string, string[]>>(VIDEO_ADS_KEY, {}));
+    const currentMap = normalizeVideoAdsMap(
+      readJsonStorage<Record<string, string[]>>(VIDEO_ADS_KEY, {})
+    );
     currentMap[videoId] = uniqueUrls;
     writeJsonStorage(VIDEO_ADS_KEY, currentMap);
 
@@ -398,7 +535,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       verified: false,
       createdAt: new Date().toISOString().slice(0, 10),
     };
-    setChannels((prev) => [newChannel, ...prev]);
+    setCustomChannels((prev) => [newChannel, ...prev]);
     pushToast({
       variant: 'success',
       title: 'Channel application submitted',
@@ -417,19 +554,12 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       likes: 0,
       commentsCount: 0,
       status: 'pending',
+      contentType: input.contentType ?? 'image_post',
       uploadDate: new Date().toISOString().slice(0, 10),
     };
 
-    const currentMap = normalizeVideoAdsMap(readJsonStorage<Record<string, string[]>>(VIDEO_ADS_KEY, {}));
-    currentMap[videoId] = assignedAdUrls;
-    writeJsonStorage(VIDEO_ADS_KEY, currentMap);
-
-    const savedUploads = readJsonStorage<VideoItem[]>(UPLOADED_VIDEOS_KEY, []);
-    writeJsonStorage(UPLOADED_VIDEOS_KEY, [newVideo, ...(Array.isArray(savedUploads) ? savedUploads : [])]);
-
     setVideos((prev) => [newVideo, ...prev]);
 
-    // Sync to independent Cloudflare D1 backend when user session is active.
     void apiRequest<{ video?: { id: string; assignedAdUrls?: string[] } }>(
       API_CONFIG.endpoints.videos.create,
       {
@@ -439,44 +569,35 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           titleBn: newVideo.titleBn,
           descriptionEn: newVideo.descriptionEn,
           descriptionBn: newVideo.descriptionBn,
+          creatorName: newVideo.creatorName,
           categorySlug: newVideo.categorySlug,
           channelId: newVideo.channelId,
           accessType: newVideo.accessType,
           priceBdt: newVideo.priceBdt,
-          durationSec: newVideo.durationSec,
-          downloadAllowed: newVideo.downloadAllowed,
           ageRestricted: newVideo.ageRestricted,
           consentDeclared: newVideo.consentDeclared,
+          contentType: 'image_post',
         },
       }
     )
       .then((res) => {
         if (res?.video?.assignedAdUrls && res.video.assignedAdUrls.length === ADS_PER_VIDEO) {
-          setVideoAssignedAds(videoId, res.video.assignedAdUrls);
+          setVideoAssignedAds(res.video.id || videoId, res.video.assignedAdUrls);
         }
+        void refreshCatalog();
       })
       .catch(() => {
-        // Keep locally persisted video & 5 unique random ads when offline/preview
+        // Keep local feedback silent on offline preview
       });
 
     pushToast({
       variant: 'success',
-      title: 'Video submitted for review',
+      title: 'Post submitted for review',
       description: '5 unique advertisement links were automatically assigned.',
     });
   };
 
-  const persistUserMeta = (userId: string, patch: { status?: AccountStatus; canUpload?: boolean }) => {
-    const meta = readJsonStorage<Record<string, { status?: AccountStatus; canUpload?: boolean }>>(
-      USERS_META_KEY,
-      {}
-    );
-    meta[userId] = { ...(meta[userId] ?? {}), ...patch };
-    writeJsonStorage(USERS_META_KEY, meta);
-  };
-
   const updateUserStatus = (userId: string, status: AccountStatus) => {
-    persistUserMeta(userId, { status });
     setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, status } : u)));
     pushToast({ variant: 'info', title: `User account marked as ${status}` });
   };
@@ -486,7 +607,6 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       prev.map((u) => {
         if (u.id !== userId) return u;
         const nextAllowed = !(u.canUpload ?? u.role !== 'user');
-        persistUserMeta(userId, { canUpload: nextAllowed });
         pushToast({
           variant: 'info',
           title: nextAllowed ? 'Upload permission enabled' : 'Upload permission paused',
@@ -497,67 +617,44 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateChannelStatus = (channelId: string, status: AccountStatus) => {
-    setChannels((prev) =>
+    setCustomChannels((prev) =>
       prev.map((c) => (c.id === channelId ? { ...c, status, verified: status === 'active' } : c))
     );
-    pushToast({ variant: 'success', title: `Channel status updated to ${status}` });
-  };
-
-  const persistVideoEdit = (videoId: string, patch: Partial<VideoItem>) => {
-    const edits = readJsonStorage<Record<string, Partial<VideoItem>>>(VIDEO_EDITS_KEY, {});
-    edits[videoId] = { ...(edits[videoId] ?? {}), ...patch };
-    writeJsonStorage(VIDEO_EDITS_KEY, edits);
+    pushToast({ variant: 'success', title: `Creator status updated to ${status}` });
   };
 
   const updateVideoStatus = (videoId: string, status: ContentStatus) => {
-    persistVideoEdit(videoId, { status });
     setVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, status } : v)));
-    pushToast({ variant: 'success', title: `Video marked as ${status}` });
+    pushToast({ variant: 'success', title: `Post marked as ${status}` });
   };
 
   const updateVideo = (videoId: string, patch: Partial<VideoItem>) => {
-    persistVideoEdit(videoId, patch);
     setVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, ...patch } : v)));
-    pushToast({ variant: 'success', title: 'Video details updated' });
+    pushToast({ variant: 'success', title: 'Post details updated' });
   };
 
   const deleteVideo = (videoId: string) => {
-    const savedUploads = readJsonStorage<VideoItem[]>(UPLOADED_VIDEOS_KEY, []);
-    writeJsonStorage(
-      UPLOADED_VIDEOS_KEY,
-      (Array.isArray(savedUploads) ? savedUploads : []).filter((v) => v.id !== videoId)
-    );
     setVideos((prev) => prev.filter((v) => v.id !== videoId));
-    pushToast({ variant: 'warning', title: 'Video removed from catalog' });
+    pushToast({ variant: 'warning', title: 'Post removed from feed' });
   };
 
   const upsertAdSlot = (slot: AdSlot) => {
     setAds((prev) => {
       const exists = prev.some((a) => a.id === slot.id);
-      const next = exists ? prev.map((a) => (a.id === slot.id ? slot : a)) : [...prev, slot];
-      writeJsonStorage(ADS_LIST_KEY, next);
-      return next;
+      return exists ? prev.map((a) => (a.id === slot.id ? slot : a)) : [...prev, slot];
     });
     pushToast({ variant: 'success', title: 'Advertisement slot saved' });
   };
 
   const deleteAdSlot = (adId: string) => {
-    setAds((prev) => {
-      const next = prev.filter((a) => a.id !== adId);
-      writeJsonStorage(ADS_LIST_KEY, next);
-      return next;
-    });
+    setAds((prev) => prev.filter((a) => a.id !== adId));
     pushToast({ variant: 'warning', title: 'Advertisement slot deleted' });
   };
 
   const recordAdVisit = (targetUrl: string) => {
-    setAds((prev) => {
-      const next = prev.map((a) =>
-        a.targetUrl === targetUrl ? { ...a, impressions: a.impressions + 1 } : a
-      );
-      writeJsonStorage(ADS_LIST_KEY, next);
-      return next;
-    });
+    setAds((prev) =>
+      prev.map((a) => (a.targetUrl === targetUrl ? { ...a, impressions: a.impressions + 1 } : a))
+    );
   };
 
   const upsertAdGroup = (group: AdGroup) => {
@@ -594,7 +691,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const upsertCategory = (cat: CategoryItem) => {
-    setCategories((prev) => {
+    setBaseCategories((prev) => {
       const exists = prev.some((c) => c.id === cat.id);
       return exists ? prev.map((c) => (c.id === cat.id ? cat : c)) : [...prev, cat];
     });
@@ -602,7 +699,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteCategory = (catId: string) => {
-    setCategories((prev) => prev.filter((c) => c.id !== catId));
+    setBaseCategories((prev) => prev.filter((c) => c.id !== catId));
     pushToast({ variant: 'warning', title: 'Category deleted' });
   };
 
@@ -656,6 +753,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     <PlatformContext.Provider
       value={{
         videos,
+        isCatalogLoading,
         categories,
         channels,
         users,
@@ -668,6 +766,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         reports,
         notifications,
         siteSettings,
+        refreshCatalog,
+        updateVideoViewsLocal,
         likedVideoIds,
         savedVideoIds,
         watchHistoryIds,

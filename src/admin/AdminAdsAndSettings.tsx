@@ -10,8 +10,10 @@ import {
   Search,
   ShieldCheck,
   Smartphone,
+  Trash2,
   X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { usePlatform } from '../context/PlatformContext';
 import { adminApi, type AdminAdsSummary, type AdminUserRow } from '../services/adminApi';
 import { DeviceImageUploader } from './AdminVideoAndBannerTools';
@@ -151,8 +153,147 @@ export function AdminAdsReadOnlyPage() {
   );
 }
 
+export function AdminAdsManagementPage() {
+  const [summary, setSummary] = useState<AdminAdsSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await adminApi.getAdsSummary();
+      setSummary(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load advertisement pool status.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const disabledSlots = summary ? Math.max(0, summary.totalSlots - summary.activeSlots) : 0;
+
+  return (
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/[0.07] p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
+            <Lock className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-white">Locked Advertisement Pool Management</h2>
+            <p className="mt-0.5 text-xs text-emerald-100/90">
+              This is a read-only policy view. All {summary?.totalSlots ?? 11} platform advertisement
+              links are securely locked on the backend — raw URLs are hidden and cannot be edited,
+              replaced, or deleted from the Admin Dashboard.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void load()}
+          disabled={loading}
+          className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 text-xs font-medium text-white"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </div>
+
+      {error && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-[#FF1E42]/35 bg-[#FF1E42]/10 p-4 text-sm text-red-100">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF3B5C]" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {summary && (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+            <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-4 sm:p-5">
+              <p className="text-xs text-[#94A3B8]">Pool Lock Status</p>
+              <p className="mt-2 inline-flex items-center gap-1.5 text-lg font-bold text-emerald-400">
+                <Lock className="h-4 w-4" />
+                Locked
+              </p>
+            </div>
+            <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-4 sm:p-5">
+              <p className="text-xs text-[#94A3B8]">Total Pool Slots</p>
+              <p className="mt-2 font-mono text-2xl font-bold text-white tabular-nums">
+                {summary.totalSlots}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-4 sm:p-5">
+              <p className="text-xs text-[#94A3B8]">Active / Disabled</p>
+              <p className="mt-2 font-mono text-2xl font-bold text-white tabular-nums">
+                <span className="text-emerald-400">{summary.activeSlots}</span>
+                <span className="mx-1 text-sm text-[#64748B]">/</span>
+                <span className="text-[#94A3B8]">{disabledSlots}</span>
+              </p>
+            </div>
+            <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-4 sm:p-5">
+              <p className="text-xs text-[#94A3B8]">Auto-Assigned / Post</p>
+              <p className="mt-2 font-mono text-2xl font-bold text-[#FF3B5C] tabular-nums">
+                {summary.adsPerVideo}
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#0D1324] p-5">
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
+              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              Automatic Assignment &amp; Verification Rules
+            </h3>
+            <ul className="space-y-2 text-xs leading-relaxed text-[#CBD5E1]">
+              <li>• Every newly created image post is automatically assigned {summary.adsPerVideo} unique links selected from the locked {summary.totalSlots}-URL server-side pool.</li>
+              <li>• Client-supplied advertisement URLs are strictly ignored by the Cloudflare Worker backend.</li>
+              <li>• Viewers complete sequential 5-second link-visit countdown steps that are verified and persisted in Cloudflare D1 before unlocking the post.</li>
+              <li>• Editing post details never modifies or removes its assigned advertisement links.</li>
+              <li>• All admin mutation endpoints for the ad pool are permanently locked (HTTP 403 AD_POOL_LOCKED).</li>
+            </ul>
+          </div>
+
+          <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#0D1324] p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white">Pool Slot Inventory (Anonymous)</h3>
+              <span className="text-xs text-[#94A3B8]">URLs hidden for protection</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {summary.slots.map((slot) => (
+                <div
+                  key={slot.slotNumber}
+                  className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#070B16] px-3.5 py-2.5 text-xs"
+                >
+                  <span className="flex items-center gap-2 font-medium text-white">
+                    <Lock className="h-3.5 w-3.5 text-[#64748B]" />
+                    {slot.label}
+                  </span>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                      slot.enabled
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-white/5 text-[#94A3B8]'
+                    }`}
+                  >
+                    {slot.enabled ? 'Locked · Active' : 'Disabled'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function AdminUsersPage() {
-  const { pushToast } = usePlatform();
+  const { user: currentUser } = useAuth();
+  const { pushToast, requestConfirm } = usePlatform();
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -214,6 +355,36 @@ export function AdminUsersPage() {
     } catch (err) {
       pushToast({ variant: 'error', title: err instanceof Error ? err.message : 'Permission update failed.' });
     }
+  };
+
+  const handleDeleteUser = (u: AdminUserRow) => {
+    if (u.id === currentUser?.id || u.role === 'admin') {
+      pushToast({
+        variant: 'warning',
+        title: 'Protected account',
+        description: 'Administrator accounts cannot be deleted from the dashboard.',
+      });
+      return;
+    }
+    requestConfirm({
+      title: 'Delete User Account',
+      description: `Permanently delete "${u.fullName}" (${u.email}) and revoke all of their active sessions?`,
+      destructive: true,
+      confirmLabel: 'Delete User',
+      onConfirm: async () => {
+        try {
+          await adminApi.deleteUser(u.id);
+          setUsers((prev) => prev.filter((x) => x.id !== u.id));
+          if (viewingUser?.id === u.id) setViewingUser(null);
+          pushToast({ variant: 'success', title: 'User account deleted' });
+        } catch (err) {
+          pushToast({
+            variant: 'error',
+            title: err instanceof Error ? err.message : 'Failed to delete user.',
+          });
+        }
+      },
+    });
   };
 
   const openUserDetails = async (u: AdminUserRow) => {
@@ -300,9 +471,19 @@ export function AdminUsersPage() {
               <button
                 type="button"
                 onClick={() => void handleToggleStatus(u)}
-                className="ml-auto min-h-[38px] rounded-xl border border-white/15 px-3 text-xs font-medium text-white"
+                className="min-h-[38px] rounded-xl border border-white/15 px-3 text-xs font-medium text-white"
               >
                 {u.status === 'active' ? 'Suspend' : 'Activate'}
+              </button>
+              <button
+                type="button"
+                disabled={u.id === currentUser?.id || u.role === 'admin'}
+                onClick={() => handleDeleteUser(u)}
+                className="ml-auto inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl bg-[#FF1E42]/15 text-[#FF3B5C] disabled:cursor-not-allowed disabled:opacity-35"
+                aria-label="Delete user"
+                title={u.role === 'admin' ? 'Protected admin account' : 'Delete user'}
+              >
+                <Trash2 className="h-4 w-4" />
               </button>
             </div>
           </div>
@@ -366,6 +547,16 @@ export function AdminUsersPage() {
                     className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
                   >
                     {u.status === 'active' ? 'Suspend' : 'Activate'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={u.id === currentUser?.id || u.role === 'admin'}
+                    onClick={() => handleDeleteUser(u)}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#FF3B5C] hover:bg-[#FF1E42]/20 disabled:cursor-not-allowed disabled:opacity-35"
+                    aria-label="Delete user"
+                    title={u.role === 'admin' ? 'Protected admin account' : 'Delete user'}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </td>
               </tr>

@@ -140,10 +140,10 @@ export function AdminStatusPage({
           <button
             type="button"
             onClick={() => onNavigate('upload')}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-4 text-xs font-semibold text-white shadow-[0_8px_20px_-8px_rgba(255,30,66,0.6)] hover:brightness-110"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-4 text-xs font-semibold text-white hover:brightness-110"
           >
             <Upload className="h-3.5 w-3.5" />
-            Upload Video
+            Create New Post
           </button>
         </div>
       </div>
@@ -158,41 +158,41 @@ export function AdminStatusPage({
             <MetricCard
               label="Total Users"
               value={data.totalUsers.toLocaleString()}
-              sublabel={`${data.totalCreators} creator channels`}
+              sublabel={`${data.totalCreators} creator profiles`}
               icon={Users}
               accentClass="text-sky-400"
             />
             <MetricCard
-              label="Total Videos"
-              value={data.totalVideos.toLocaleString()}
-              sublabel={`${data.rejectedVideos} unpublished/rejected`}
+              label="Total Posts"
+              value={(data.totalPosts ?? data.totalVideos).toLocaleString()}
+              sublabel={`${data.rejectedPosts ?? data.rejectedVideos} unpublished/rejected`}
               icon={Film}
               accentClass="text-[#FF3B5C]"
             />
             <MetricCard
-              label="Published Videos"
-              value={data.publishedVideos.toLocaleString()}
-              sublabel="Live on platform"
+              label="Published Posts"
+              value={(data.publishedPosts ?? data.publishedVideos).toLocaleString()}
+              sublabel="Live on website"
               icon={CheckCircle2}
               accentClass="text-emerald-400"
             />
             <MetricCard
-              label="Pending Videos"
-              value={data.pendingVideos.toLocaleString()}
+              label="Pending Posts"
+              value={(data.pendingPosts ?? data.pendingVideos).toLocaleString()}
               sublabel="Awaiting review"
               icon={Clock}
               accentClass="text-amber-400"
             />
             <MetricCard
-              label="Total Video Views"
-              value={data.totalVideoViews.toLocaleString()}
-              sublabel="From database records"
+              label="Total Content Views"
+              value={(data.totalContentViews ?? data.totalVideoViews).toLocaleString()}
+              sublabel="Real views from D1"
               icon={Eye}
               accentClass="text-violet-400"
             />
             <MetricCard
-              label="Total Ad Visits"
-              value={data.totalAdVisits.toLocaleString()}
+              label="Advertisement Views"
+              value={(data.totalAdvertisementViews ?? data.totalAdVisits).toLocaleString()}
               sublabel={`${data.activeAdPoolCount}/${data.protectedAdPoolCount} protected slots active`}
               icon={MousePointerClick}
               accentClass="text-[#FF3B5C]"
@@ -458,12 +458,23 @@ export function AdminStoragePage() {
               </div>
 
               <p className="text-[11px] text-[#7D8BA6]">
-                Max single video file size on this backend: {formatBytes(summary.maxVideoBytes)} (chunked in{' '}
+                Max single file size on this backend: {formatBytes(summary.maxVideoBytes)} (images up to 10 MB, chunked in{' '}
                 {formatBytes(summary.chunkSizeBytes)} segments).
-                {summary.provider === 'd1'
-                  ? ' Attach an R2 bucket binding named MEDIA_BUCKET in Wrangler to scale up to 10 GB free object storage.'
-                  : ''}
               </p>
+
+              {summary.provider === 'd1' && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.07] p-3.5 text-xs text-amber-100/90">
+                  <p className="font-semibold text-amber-200">
+                    Optional Upgrade: Cloudflare R2 Object Storage (MEDIA_BUCKET)
+                  </p>
+                  <p className="mt-1 leading-relaxed">
+                    Uploaded images are currently saved persistently in Cloudflare D1 Chunked Storage
+                    (<span className="font-mono">pom-pom-group-db</span>). To switch automatically to
+                    Cloudflare R2, create a bucket and add this binding to <span className="font-mono">wrangler.jsonc</span>:
+                  </p>
+                  <pre className="mt-2 overflow-x-auto rounded-lg bg-[#060912] p-2.5 font-mono text-[11px] text-emerald-300">{`"r2_buckets": [\n  { "binding": "MEDIA_BUCKET", "bucket_name": "pom-pom-media" }\n]`}</pre>
+                </div>
+              )}
             </div>
           </div>
 

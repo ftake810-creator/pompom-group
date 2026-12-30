@@ -12,11 +12,24 @@ export class ApiUnavailableError extends Error {
 
 export class ApiRequestError extends Error {
   public readonly status: number;
-  constructor(message: string, status: number) {
+  public readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = 'ApiRequestError';
     this.status = status;
+    this.code = code;
   }
+}
+
+type UnauthorizedHandler = (code: string | undefined, message: string) => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
+export function notifyUnauthorized(code: string | undefined, message: string): void {
+  unauthorizedHandler?.(code, message);
 }
 
 interface RequestOptions extends Omit<RequestInit, 'body'> {
@@ -58,10 +71,16 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
     if (!response.ok) {
       let message = `Request failed with status ${response.status}`;
+      let code: string | undefined;
       if (isJson) {
         try {
-          const errPayload = (await response.json()) as { message?: string; error?: string };
+          const errPayload = (await response.json()) as {
+            message?: string;
+            error?: string;
+            code?: string;
+          };
           message = errPayload.message || errPayload.error || message;
+          code = errPayload.code;
         } catch {
           // Keep status message
         }
@@ -70,7 +89,17 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
           'API route not found. Start the app with `npx wrangler dev` (or deploy with `wrangler deploy`) so `/api/*` connects to the D1 Worker.'
         );
       }
-      throw new ApiRequestError(message, response.status);
+
+      if (
+        response.status === 401 &&
+        !path.startsWith('/api/auth/login') &&
+        !path.startsWith('/api/auth/register') &&
+        !path.startsWith('/api/auth/session')
+      ) {
+        notifyUnauthorized(code, message);
+      }
+
+      throw new ApiRequestError(message, response.status, code);
     }
 
     if (response.status === 204) {
@@ -105,6 +134,43 @@ export interface AdVerificationResult {
  * Records an advertisement link-visit step with the backend Worker + D1.
  * Transparently distinguishes link-visit recording from verified provider ad views.
  */
+export async function startAdStepOnServer(params: {
+  videoId: string;
+  adId: string;
+  adUrl?: string;
+  stepOrder: number;
+}): Promise<{ ok: boolean; startedAt?: string; countdownSeconds?: number; error?: string }> {
+  try {
+    return await apiRequest<{ ok: boolean; startedAt?: string; countdownSeconds?: number }>(
+      API_CONFIG.endpoints.adUnlock.startStep,
+      { method: 'POST', body: params }
+    );
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to start countdown step.',
+    };
+  }
+}
+
+export async function fetchAdUnlockSession(videoId: string): Promise<{
+  completedAdIds: string[];
+  unlockedUntil: string | null;
+}> {
+  try {
+    const res = await apiRequest<{
+      completedAdIds?: string[];
+      unlockedUntil?: string | null;
+    }>(API_CONFIG.endpoints.adUnlock.sessionStatus(videoId));
+    return {
+      completedAdIds: Array.isArray(res.completedAdIds) ? res.completedAdIds : [],
+      unlockedUntil: res.unlockedUntil ?? null,
+    };
+  } catch {
+    return { completedAdIds: [], unlockedUntil: null };
+  }
+}
+
 export async function verifyAdStepOnServer(params: {
   videoId: string;
   adId: string;
@@ -123,5 +189,17 @@ export async function verifyAdStepOnServer(params: {
       verifiedView: false,
       error: err instanceof Error ? err.message : 'Unable to record advertisement step.',
     };
+  }
+}
+
+export async function recordVideoViewOnServer(videoId: string): Promise<number | null> {
+  try {
+    const res = await apiRequest<{ ok: boolean; views?: number }>(
+      API_CONFIG.endpoints.videos.view(videoId),
+      { method: 'POST' }
+    );
+    return typeof res.views === 'number' ? res.views : null;
+  } catch {
+    return null;
   }
 }

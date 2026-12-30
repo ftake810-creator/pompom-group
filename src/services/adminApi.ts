@@ -26,12 +26,18 @@ export interface AdminStorageSummary {
 export interface AdminStatusData {
   totalUsers: number;
   totalVideos: number;
+  totalPosts?: number;
   publishedVideos: number;
+  publishedPosts?: number;
   pendingVideos: number;
+  pendingPosts?: number;
   rejectedVideos: number;
+  rejectedPosts?: number;
   totalVideoViews: number;
+  totalContentViews?: number;
   totalCreators: number;
   totalAdVisits: number;
+  totalAdvertisementViews?: number;
   protectedAdPoolCount: number;
   activeAdPoolCount: number;
   adsPerVideo: number;
@@ -80,6 +86,7 @@ export interface AdminVideoRow {
   ageRestricted: boolean;
   status: 'approved' | 'pending' | 'rejected' | 'removed';
   featuredHero: boolean;
+  contentType?: 'image_post' | 'video';
   partsCount: number;
   assignedAdsCount: number;
   uploadDate: string;
@@ -96,6 +103,20 @@ export interface AdminUserRow {
   videosCount: number;
   avatarTone: string;
   joinedAt: string;
+}
+
+export interface AdminCreatorRow {
+  id: string;
+  ownerUserId?: string;
+  name: string;
+  handle: string;
+  ownerName: string;
+  status: 'active' | 'suspended' | 'pending';
+  verified: boolean;
+  canUpload: boolean;
+  postsCount: number;
+  totalViews: number;
+  createdAt: string;
 }
 
 export interface AdminAdsSummary {
@@ -136,6 +157,24 @@ export interface AdminDatabaseStatus {
   tables: Array<{ name: string; exists: boolean; rowCount: number }>;
 }
 
+export interface AdminSecurityStatus {
+  adminSecretConfigured: boolean;
+  adminPasswordSecretSet: boolean;
+  d1Bound: boolean;
+  r2Bound: boolean;
+  httpsRequest: boolean;
+  cookiePolicy: string;
+  passwordHashing: string;
+  sessionTokenStorage: string;
+  csrfProtection: boolean;
+  adPoolLocked: boolean;
+  activeAdPoolSlots: number;
+  totalAdPoolSlots: number;
+  activeSessionsTotal: number;
+  activeAdminSessions: number;
+  hasCurrentSessionHash: boolean;
+}
+
 export const adminApi = {
   getStatus: () => apiRequest<AdminStatusData>(API_CONFIG.endpoints.admin.status),
   getStorage: () =>
@@ -153,16 +192,18 @@ export const adminApi = {
     titleBn?: string;
     descriptionEn?: string;
     descriptionBn?: string;
+    creatorName?: string;
     categorySlug: string;
     accessType: 'free' | 'ad_gated' | 'premium';
     priceBdt?: number;
     featuredHero?: boolean;
     ageRestricted?: boolean;
     consentDeclared?: boolean;
+    contentType?: 'image_post' | 'video';
     publishStatus: 'approved' | 'pending';
     thumbnailAssetId?: string;
     bannerAssetId?: string;
-    parts: Array<{
+    parts?: Array<{
       partNumber: number;
       title: string;
       mediaAssetId: string;
@@ -180,6 +221,7 @@ export const adminApi = {
       titleBn?: string;
       descriptionEn?: string;
       descriptionBn?: string;
+      creatorName?: string;
       categorySlug?: string;
       accessType?: 'free' | 'ad_gated' | 'premium';
       priceBdt?: number;
@@ -198,6 +240,10 @@ export const adminApi = {
       method: 'DELETE',
     }),
   getUsers: () => apiRequest<{ users: AdminUserRow[] }>(API_CONFIG.endpoints.admin.users),
+  deleteUser: (id: string) =>
+    apiRequest<{ ok: boolean; id: string }>(API_CONFIG.endpoints.admin.deleteUser(id), {
+      method: 'DELETE',
+    }),
   updateUserStatus: (id: string, status: 'active' | 'suspended') =>
     apiRequest<{ ok: boolean }>(API_CONFIG.endpoints.admin.updateUserStatus(id), {
       method: 'PATCH',
@@ -219,6 +265,12 @@ export const adminApi = {
         uploadDate: string;
       }>;
     }>(API_CONFIG.endpoints.admin.userVideos(id)),
+  getCreators: () => apiRequest<{ creators: AdminCreatorRow[] }>(API_CONFIG.endpoints.admin.creators),
+  updateCreatorStatus: (id: string, patch: { status?: 'active' | 'suspended' | 'pending'; verified?: boolean }) =>
+    apiRequest<{ ok: boolean; id: string }>(API_CONFIG.endpoints.admin.creatorStatus(id), {
+      method: 'PATCH',
+      body: patch,
+    }),
   getAdsSummary: () => apiRequest<AdminAdsSummary>(API_CONFIG.endpoints.admin.adsSummary),
   getBanners: () => apiRequest<{ banners: AdminBannerRow[] }>(API_CONFIG.endpoints.admin.banners),
   saveBanner: (payload: {
@@ -253,6 +305,12 @@ export const adminApi = {
   verifyDatabase: () =>
     apiRequest<{ ok: boolean; schemaReady: boolean; missingTables: string[] }>(
       API_CONFIG.endpoints.admin.databaseVerify,
+      { method: 'POST' }
+    ),
+  getSecurityStatus: () => apiRequest<AdminSecurityStatus>(API_CONFIG.endpoints.admin.security),
+  revokeOtherSessions: () =>
+    apiRequest<{ ok: boolean; revokedCount: number }>(
+      API_CONFIG.endpoints.admin.revokeOtherSessions,
       { method: 'POST' }
     ),
 };

@@ -1,6 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { API_CONFIG } from '../services/apiConfig';
-import { apiRequest } from '../services/apiClient';
+import {
+  ApiRequestError,
+  ApiUnavailableError,
+  apiRequest,
+  registerUnauthorizedHandler,
+} from '../services/apiClient';
 import type { UserProfile, UserRole } from '../types';
 
 interface LoginCredentials {
@@ -39,11 +44,14 @@ interface AuthContextValue {
   /** True ONLY when the backend Worker explicitly verified role === 'admin' from D1/secrets. */
   isAdmin: boolean;
   sessionChecking: boolean;
+  sessionExpired: boolean;
+  sessionNotice: string | null;
   authLoading: boolean;
   authError: string | null;
   /** True ONLY when the backend reports one-time admin initialization is permitted. */
   canClaimAdmin: boolean;
   clearAuthError: () => void;
+  clearSessionNotice: () => void;
   refreshSession: () => Promise<void>;
   checkAdminSetupStatus: () => Promise<void>;
   login: (creds: LoginCredentials) => Promise<AuthResult>;
@@ -76,11 +84,17 @@ function normalizeServerUser(serverUser: UserProfile): UserProfile {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [sessionChecking, setSessionChecking] = useState(true);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [canClaimAdmin, setCanClaimAdmin] = useState(false);
 
   const clearAuthError = () => setAuthError(null);
+  const clearSessionNotice = () => {
+    setSessionExpired(false);
+    setSessionNotice(null);
+  };
 
   const checkAdminSetupStatus = useCallback(async () => {
     try {
@@ -106,15 +120,46 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       if (data?.user) {
         setUser(normalizeServerUser(data.user));
+        setSessionExpired(false);
+        setSessionNotice(null);
       } else {
         setUser(null);
       }
-    } catch {
-      // Unauthenticated, expired session, or Worker not running yet — clear state cleanly.
-      setUser(null);
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 401) {
+        setUser(null);
+        if (err.code === 'SESSION_EXPIRED') {
+          setSessionExpired(true);
+          setSessionNotice('Your session expired. Please sign in again to continue.');
+        }
+      } else if (err instanceof ApiUnavailableError) {
+        // Keep current in-memory user if Worker temporarily unreachable, and surface clear status.
+        setSessionNotice(
+          'Unable to reach the authentication server right now. Check your connection or Worker deployment.'
+        );
+      } else {
+        setUser(null);
+      }
     } finally {
       setSessionChecking(false);
     }
+  }, []);
+
+  useEffect(() => {
+    registerUnauthorizedHandler((code, message) => {
+      setUser((prev) => {
+        if (prev) {
+          setSessionExpired(true);
+          setSessionNotice(
+            code === 'SESSION_EXPIRED'
+              ? 'Your session has expired. Please sign in again.'
+              : message || 'Your session is no longer valid. Please sign in again.'
+          );
+        }
+        return null;
+      });
+    });
+    return () => registerUnauthorizedHandler(null);
   }, []);
 
   useEffect(() => {
@@ -137,6 +182,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const verifiedUser = normalizeServerUser(data.user);
       setUser(verifiedUser);
       setCanClaimAdmin(false);
+      setSessionExpired(false);
+      setSessionNotice(null);
       return { ok: true, role: verifiedUser.role };
     } catch (err) {
       const msg =
@@ -165,6 +212,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       const verifiedUser = normalizeServerUser(data.user);
       setUser(verifiedUser);
+      setSessionExpired(false);
+      setSessionNotice(null);
       return { ok: true, role: verifiedUser.role };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Registration failed.';
@@ -192,6 +241,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const verifiedUser = normalizeServerUser(data.user);
       setUser(verifiedUser);
       setCanClaimAdmin(false);
+      setSessionExpired(false);
+      setSessionNotice(null);
       return { ok: true, role: verifiedUser.role };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to complete admin setup.';
@@ -210,6 +261,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setUser(null);
       setAuthError(null);
+      setSessionExpired(false);
+      setSessionNotice(null);
     }
   };
 
@@ -246,10 +299,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAuthenticated: user !== null,
         isAdmin,
         sessionChecking,
+        sessionExpired,
+        sessionNotice,
         authLoading,
         authError,
         canClaimAdmin,
         clearAuthError,
+        clearSessionNotice,
         refreshSession,
         checkAdminSetupStatus,
         login,

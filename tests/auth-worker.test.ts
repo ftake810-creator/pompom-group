@@ -313,7 +313,8 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(setupRes.status).toBe(201);
     const setCookieHeader = setupRes.headers.get('set-cookie') ?? '';
     expect(setCookieHeader).toContain('HttpOnly');
-    expect(setCookieHeader).toContain('SameSite=Lax');
+    expect(setCookieHeader).toContain('SameSite=None');
+    expect(setCookieHeader).toContain('Partitioned');
     expect(setCookieHeader).toContain('Secure');
 
     const adminCookie = extractSessionCookie(setupRes);
@@ -1060,5 +1061,384 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
       cookie: adminCookie,
     });
     expect(delVideoRes.status).toBe(200);
+  });
+
+  it('enforces creator image-only uploads, public approved posts & views, creator management, admin creatorName edits, 5-second ad countdown, and duplicate step idempotency', async () => {
+    const { db, raw } = createSqliteD1Adapter(schemaSql);
+    const adminEmail = 'image-posts-admin@test.local';
+    const env: WorkerEnv = {
+      DB: db,
+      ADMIN_EMAIL: adminEmail,
+      ADMIN_PASSWORD: 'ImagePostAdminPassword#1',
+      ADMIN_NAME: 'Panel Owner',
+    };
+
+    // Admin login
+    const adminLogin = await apiCall(env, '/api/auth/login', {
+      method: 'POST',
+      body: { method: 'email', identifier: adminEmail, password: 'ImagePostAdminPassword#1' },
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminCookie = extractSessionCookie(adminLogin)!;
+
+    // Register creator user
+    const creatorReg = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Ariana Rahman',
+        email: 'ariana@example.com',
+        mobile: '+8801733445566',
+        password: 'CreatorPassword#1',
+        confirmPassword: 'CreatorPassword#1',
+      },
+    });
+    expect(creatorReg.status).toBe(201);
+    const creatorCookie = extractSessionCookie(creatorReg)!;
+
+    // 1. Creator /api/media/init rejects video uploads with 400 and allows thumbnail images
+    const videoReject = await apiCall(env, '/api/media/init', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        assetType: 'video',
+        fileName: 'clip.mp4',
+        mimeType: 'video/mp4',
+        sizeBytes: 128,
+      },
+    });
+    expect(videoReject.status).toBe(400);
+
+    const imgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const imgInit = await apiCall(env, '/api/media/init', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        assetType: 'thumbnail',
+        fileName: 'post-cover.png',
+        mimeType: 'image/png',
+        sizeBytes: imgBytes.byteLength,
+      },
+    });
+    expect(imgInit.status).toBe(201);
+    const imgData = (await imgInit.json()) as { assetId: string; url: string };
+
+    const imgChunkRes = await handleApiRequest(
+      new Request(`https://pompomgroup.example/api/media/${imgData.assetId}/chunk/0`, {
+        method: 'PUT',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Cookie: creatorCookie,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: imgBytes,
+      }),
+      env
+    );
+    expect(imgChunkRes.status).toBe(200);
+
+    const imgCompleteRes = await apiCall(env, `/api/media/${imgData.assetId}/complete`, {
+      method: 'POST',
+      cookie: creatorCookie,
+    });
+    expect(imgCompleteRes.status).toBe(200);
+
+    // 2. Creator publishes an image-based post (forced to pending until approved)
+    const pendingPostRes = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        titleEn: 'Creator Gallery Post',
+        descriptionEn: 'Single image showcase',
+        categorySlug: 'entertainment',
+        creatorName: 'Ariana Studio',
+        thumbnailAssetId: imgData.assetId,
+        consentDeclared: true,
+        publishStatus: 'approved',
+      },
+    });
+    expect(pendingPostRes.status).toBe(201);
+    const pendingPost = (await pendingPostRes.json()) as {
+      video: {
+        id: string;
+        status: string;
+        contentType: string;
+        creatorName: string;
+        assignedAdUrls: string[];
+      };
+    };
+    expect(pendingPost.video.status).toBe('pending');
+    expect(pendingPost.video.contentType).toBe('image_post');
+    expect(pendingPost.video.creatorName).toBe('Ariana Studio');
+    expect(pendingPost.video.assignedAdUrls.length).toBe(5);
+
+    // Public feed hides pending posts
+    const feedBefore = (await (await apiCall(env, '/api/videos')).json()) as {
+      videos: Array<{ id: string }>;
+    };
+    expect(feedBefore.videos.length).toBe(0);
+
+    // 3. Admin approves the post & updates creatorName (creator_display_name)
+    const patchPost = await apiCall(env, `/api/admin/videos/${pendingPost.video.id}`, {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { status: 'approved', creatorName: 'Ariana Official' },
+    });
+    expect(patchPost.status).toBe(200);
+
+    const feedAfter = (await (await apiCall(env, '/api/videos')).json()) as {
+      videos: Array<{ id: string; creatorName: string; contentType: string; views: number }>;
+    };
+    expect(feedAfter.videos.length).toBe(1);
+    expect(feedAfter.videos[0].id).toBe(pendingPost.video.id);
+    expect(feedAfter.videos[0].creatorName).toBe('Ariana Official');
+    expect(feedAfter.videos[0].contentType).toBe('image_post');
+    expect(feedAfter.videos[0].views).toBe(0);
+
+    // Public view increment works for approved post
+    const viewRes1 = await apiCall(env, `/api/videos/${pendingPost.video.id}/view`, {
+      method: 'POST',
+    });
+    expect(viewRes1.status).toBe(200);
+    const viewBody1 = (await viewRes1.json()) as { ok: boolean; views: number };
+    expect(viewBody1.ok).toBe(true);
+    expect(viewBody1.views).toBe(1);
+
+    // 4. Creator Management lists creator with real post count & total views and updates status/verified
+    const creatorsRes = await apiCall(env, '/api/admin/creators', { cookie: adminCookie });
+    expect(creatorsRes.status).toBe(200);
+    const creatorsData = (await creatorsRes.json()) as {
+      creators: Array<{ id: string; postsCount: number; totalViews: number; status: string; verified: boolean }>;
+    };
+    expect(creatorsData.creators.length).toBe(1);
+    const creatorRow = creatorsData.creators[0];
+    expect(creatorRow.postsCount).toBe(1);
+    expect(creatorRow.totalViews).toBe(1);
+
+    const updateCreatorRes = await apiCall(env, `/api/admin/creators/${creatorRow.id}/status`, {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { status: 'suspended', verified: true },
+    });
+    expect(updateCreatorRes.status).toBe(200);
+
+    const creatorsAfter = (await (
+      await apiCall(env, '/api/admin/creators', { cookie: adminCookie })
+    ).json()) as {
+      creators: Array<{ status: string; verified: boolean }>;
+    };
+    expect(creatorsAfter.creators[0].status).toBe('suspended');
+    expect(creatorsAfter.creators[0].verified).toBe(true);
+
+    // Normal user is denied creator management access
+    expect((await apiCall(env, '/api/admin/creators', { cookie: creatorCookie })).status).toBe(403);
+
+    // 5. Ad step countdown enforcement (step/start immediately followed by step/verify -> 429)
+    const firstAdUrl = pendingPost.video.assignedAdUrls[0];
+    const adPoolRow = raw
+      .query(`SELECT id, impressions FROM advertisements WHERE target_url = ? LIMIT 1`)
+      .get(firstAdUrl) as { id: string; impressions: number };
+
+    const startRes = await apiCall(env, '/api/ad-unlock/step/start', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        videoId: pendingPost.video.id,
+        adId: adPoolRow.id,
+        adUrl: firstAdUrl,
+        stepOrder: 1,
+      },
+    });
+    expect(startRes.status).toBe(200);
+
+    const tooEarlyRes = await apiCall(env, '/api/ad-unlock/step/verify', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        videoId: pendingPost.video.id,
+        adId: adPoolRow.id,
+        adUrl: firstAdUrl,
+        stepOrder: 1,
+      },
+    });
+    expect(tooEarlyRes.status).toBe(429);
+    const tooEarlyBody = (await tooEarlyRes.json()) as { code: string };
+    expect(tooEarlyBody.code).toBe('COUNTDOWN_INCOMPLETE');
+
+    // Backdate pending_step_started_at by 6 seconds to simulate completed 5s countdown
+    const sixSecondsAgo = new Date(Date.now() - 6000).toISOString();
+    raw
+      .query(`UPDATE video_unlocks SET pending_step_started_at = ? WHERE video_id = ?`)
+      .run(sixSecondsAgo, pendingPost.video.id);
+
+    const completeStep1 = await apiCall(env, '/api/ad-unlock/step/verify', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        videoId: pendingPost.video.id,
+        adId: adPoolRow.id,
+        adUrl: firstAdUrl,
+        stepOrder: 1,
+      },
+    });
+    expect(completeStep1.status).toBe(200);
+
+    const afterFirstImpressions = (
+      raw.query(`SELECT impressions FROM advertisements WHERE id = ?`).get(adPoolRow.id) as {
+        impressions: number;
+      }
+    ).impressions;
+    expect(afterFirstImpressions).toBe(adPoolRow.impressions + 1);
+
+    // Duplicate completion of the same adId must be idempotent and NOT double-increment impressions
+    const duplicateStep1 = await apiCall(env, '/api/ad-unlock/step/verify', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        videoId: pendingPost.video.id,
+        adId: adPoolRow.id,
+        adUrl: firstAdUrl,
+        stepOrder: 1,
+      },
+    });
+    expect(duplicateStep1.status).toBe(200);
+
+    const afterDupImpressions = (
+      raw.query(`SELECT impressions FROM advertisements WHERE id = ?`).get(adPoolRow.id) as {
+        impressions: number;
+      }
+    ).impressions;
+    expect(afterDupImpressions).toBe(afterFirstImpressions);
+  });
+
+  it('enforces SESSION_EXPIRED vs AUTH_REQUIRED codes, HTTP localhost SameSite=Lax cookies, strict thumbnailAssetId validation, user deletion, and admin security/session revocation', async () => {
+    const { db, raw } = createSqliteD1Adapter(schemaSql);
+    const adminEmail = 'sec-owner@test.local';
+    const env: WorkerEnv = {
+      DB: db,
+      ADMIN_EMAIL: adminEmail,
+      ADMIN_PASSWORD: 'SecAdminPassword#1',
+      ADMIN_NAME: 'Security Owner',
+    };
+
+    // 1. Missing cookie -> AUTH_REQUIRED, stale/invalid cookie -> SESSION_EXPIRED
+    const noCookieRes = await apiCall(env, '/api/auth/session');
+    expect(noCookieRes.status).toBe(401);
+    expect(((await noCookieRes.json()) as { code: string }).code).toBe('AUTH_REQUIRED');
+
+    const staleCookieRes = await apiCall(env, '/api/auth/session', {
+      cookie: 'ppg_session=expired-invalid-token-value',
+    });
+    expect(staleCookieRes.status).toBe(401);
+    expect(((await staleCookieRes.json()) as { code: string }).code).toBe('SESSION_EXPIRED');
+    expect(staleCookieRes.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+
+    // 2. Plain HTTP localhost uses SameSite=Lax without Secure/Partitioned
+    const localHttpReq = new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify({
+        method: 'email',
+        identifier: adminEmail,
+        password: 'SecAdminPassword#1',
+      }),
+    });
+    const localHttpRes = await handleApiRequest(localHttpReq, env);
+    expect(localHttpRes.status).toBe(200);
+    const localCookieHeader = localHttpRes.headers.get('set-cookie') ?? '';
+    expect(localCookieHeader).toContain('HttpOnly');
+    expect(localCookieHeader).toContain('SameSite=Lax');
+    expect(localCookieHeader).not.toContain('Partitioned');
+
+    // 3. HTTPS login gets SameSite=None; Secure; Partitioned
+    const adminLogin1 = await apiCall(env, '/api/auth/login', {
+      method: 'POST',
+      body: { method: 'email', identifier: adminEmail, password: 'SecAdminPassword#1' },
+    });
+    expect(adminLogin1.status).toBe(200);
+    const adminCookie1 = extractSessionCookie(adminLogin1)!;
+
+    const adminLogin2 = await apiCall(env, '/api/auth/login', {
+      method: 'POST',
+      body: { method: 'email', identifier: adminEmail, password: 'SecAdminPassword#1' },
+    });
+    const adminCookie2 = extractSessionCookie(adminLogin2)!;
+
+    const adminMe = (await (await apiCall(env, '/api/auth/session', { cookie: adminCookie1 })).json()) as {
+      user: { id: string };
+    };
+
+    // 4. Reject missing/unready thumbnailAssetId on POST /api/videos with HTTP 400
+    const badAssetPost = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      cookie: adminCookie1,
+      body: {
+        titleEn: 'Invalid Asset Post',
+        consentDeclared: true,
+        thumbnailAssetId: 'non-existent-asset-id',
+      },
+    });
+    expect(badAssetPost.status).toBe(400);
+
+    // 5. Security status endpoint never leaks admin email
+    const secRes = await apiCall(env, '/api/admin/security', { cookie: adminCookie1 });
+    expect(secRes.status).toBe(200);
+    const secText = await secRes.text();
+    expect(secText).not.toContain(adminEmail);
+    const secData = JSON.parse(secText) as {
+      adminSecretConfigured: boolean;
+      adPoolLocked: boolean;
+      activeSessionsTotal: number;
+    };
+    expect(secData.adminSecretConfigured).toBe(true);
+    expect(secData.adPoolLocked).toBe(true);
+    expect(secData.activeSessionsTotal).toBeGreaterThanOrEqual(2);
+
+    // 6. Revoke all other sessions keeps adminCookie1 active and invalidates adminCookie2
+    const revokeRes = await apiCall(env, '/api/admin/security/revoke-other-sessions', {
+      method: 'POST',
+      cookie: adminCookie1,
+    });
+    expect(revokeRes.status).toBe(200);
+    expect(((await revokeRes.json()) as { revokedCount: number }).revokedCount).toBeGreaterThanOrEqual(1);
+    expect((await apiCall(env, '/api/auth/session', { cookie: adminCookie1 })).status).toBe(200);
+    expect((await apiCall(env, '/api/auth/session', { cookie: adminCookie2 })).status).toBe(401);
+
+    // 7. DELETE /api/admin/users/:id blocks self/admin deletion and deletes normal users + sessions
+    const selfDel = await apiCall(env, `/api/admin/users/${adminMe.user.id}`, {
+      method: 'DELETE',
+      cookie: adminCookie1,
+    });
+    expect(selfDel.status).toBe(400);
+
+    const userReg = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Disposable User',
+        email: 'disposable@example.com',
+        mobile: '+8801799001122',
+        password: 'DisposablePassword1',
+        confirmPassword: 'DisposablePassword1',
+      },
+    });
+    expect(userReg.status).toBe(201);
+    const userCookie = extractSessionCookie(userReg)!;
+    const userId = ((await userReg.json()) as { user: { id: string } }).user.id;
+
+    // Normal user cannot call security or delete endpoints
+    expect((await apiCall(env, '/api/admin/security', { cookie: userCookie })).status).toBe(403);
+    expect(
+      (await apiCall(env, `/api/admin/users/${userId}`, { method: 'DELETE', cookie: userCookie })).status
+    ).toBe(403);
+
+    const delOk = await apiCall(env, `/api/admin/users/${userId}`, {
+      method: 'DELETE',
+      cookie: adminCookie1,
+    });
+    expect(delOk.status).toBe(200);
+    expect(raw.query(`SELECT id FROM users WHERE id = ?`).get(userId)).toBeNull();
+    expect((await apiCall(env, '/api/auth/session', { cookie: userCookie })).status).toBe(401);
   });
 });

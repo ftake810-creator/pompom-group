@@ -21,7 +21,11 @@ import { AdUnlockModal } from '../video/AdUnlockModal';
 import { VideoCard } from '../video/VideoCard';
 import { VideoPlayer, type VideoPlaybackPart } from '../video/VideoPlayer';
 import { API_CONFIG } from '../services/apiConfig';
-import { apiRequest } from '../services/apiClient';
+import {
+  apiRequest,
+  fetchAdUnlockSession,
+  recordVideoViewOnServer,
+} from '../services/apiClient';
 import { ADS_PER_VIDEO, selectConsistentAdUrlsForVideo } from '../utils/adPool';
 import { formatCompactNumber, formatCurrencyBdt, formatDateShort, getRemainingMinutes } from '../utils/format';
 import type { ContentReport } from '../types';
@@ -43,6 +47,7 @@ export function VideoDetailsPage() {
     toggleSaveVideo,
     toggleSubscribeChannel,
     recordWatchHistory,
+    updateVideoViewsLocal,
     addComment,
     submitReport,
     setUnlockSession,
@@ -60,6 +65,7 @@ export function VideoDetailsPage() {
   const [reportDetails, setReportDetails] = useState('');
   const [fetchedAdUrls, setFetchedAdUrls] = useState<string[] | null>(null);
   const [videoParts, setVideoParts] = useState<VideoPlaybackPart[]>([]);
+  const [savedCompletedAdIds, setSavedCompletedAdIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (video) {
@@ -67,12 +73,27 @@ export function VideoDetailsPage() {
     }
     setFetchedAdUrls(null);
     setVideoParts([]);
+    setSavedCompletedAdIds([]);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [video?.id]);
 
-  // Fetch uploaded video parts (if any) from the Cloudflare Worker D1 backend.
+  // Increment real content view count in D1 once per post visit
   useEffect(() => {
-    if (!video) return;
+    if (!video || video.status !== 'approved') return;
+    let cancelled = false;
+    void recordVideoViewOnServer(video.id).then((nextViews) => {
+      if (!cancelled && typeof nextViews === 'number') {
+        updateVideoViewsLocal(video.id, nextViews);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [video?.id]);
+
+  // Fetch uploaded video parts (if any legacy video row exists) from D1 Worker.
+  useEffect(() => {
+    if (!video || video.contentType !== 'video') return;
     let cancelled = false;
     void apiRequest<{ parts?: VideoPlaybackPart[] }>(API_CONFIG.endpoints.videos.parts(video.id), {
       method: 'GET',
@@ -84,14 +105,14 @@ export function VideoDetailsPage() {
         }
       })
       .catch(() => {
-        // Keep demo preview player when offline or when no uploaded parts exist
+        // Ignore for image posts
       });
     return () => {
       cancelled = true;
     };
-  }, [video?.id]);
+  }, [video?.id, video?.contentType]);
 
-  // Fetch the video's persisted 5 unique ad URLs from D1 Worker (keeps existing local fallback if offline).
+  // Fetch the post's persisted 5 unique ad URLs from D1 Worker.
   useEffect(() => {
     if (!video || video.accessType === 'premium') return;
     let cancelled = false;
@@ -109,38 +130,34 @@ export function VideoDetailsPage() {
         }
       })
       .catch(() => {
-        // Keep existing consistent assignedAdUrls from PlatformContext
+        // Keep consistent assignedAdUrls from PlatformContext
       });
     return () => {
       cancelled = true;
     };
   }, [video?.id, video?.accessType]);
 
-  // Restore server-saved completed unlock session so users aren't forced to revisit completed ads.
+  // Restore server-saved partial or completed unlock session
   useEffect(() => {
     if (!video || !user || video.accessType === 'premium') return;
     let cancelled = false;
-    void apiRequest<{ completedAdIds?: string[]; unlockedUntil?: string | null }>(
-      API_CONFIG.endpoints.adUnlock.sessionStatus(video.id),
-      { method: 'GET' }
-    )
-      .then((res) => {
-        if (cancelled) return;
-        if (res?.unlockedUntil && getRemainingMinutes(res.unlockedUntil) > 0) {
-          setUnlockSession({
-            videoId: video.id,
-            groupId: video.adGroupId ?? 'grp-standard',
-            completedAdIds: Array.isArray(res.completedAdIds) ? res.completedAdIds : [],
-            unlockedUntil: res.unlockedUntil,
-            serverVerified: true,
-            linkVisitOnly: true,
-            previewMode: false,
-          });
-        }
-      })
-      .catch(() => {
-        // Keep locally persisted unlock session
-      });
+    void fetchAdUnlockSession(video.id).then((res) => {
+      if (cancelled) return;
+      if (res.completedAdIds.length > 0) {
+        setSavedCompletedAdIds(res.completedAdIds);
+      }
+      if (res.unlockedUntil && getRemainingMinutes(res.unlockedUntil) > 0) {
+        setUnlockSession({
+          videoId: video.id,
+          groupId: video.adGroupId ?? 'grp-standard',
+          completedAdIds: res.completedAdIds,
+          unlockedUntil: res.unlockedUntil,
+          serverVerified: true,
+          linkVisitOnly: true,
+          previewMode: false,
+        });
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -181,7 +198,12 @@ export function VideoDetailsPage() {
   }, [fetchedAdUrls, video.assignedAdUrls, video.id]);
 
   const unlockSession = unlockedSessions[video.id];
-  const hasActiveAdUnlock = Boolean(unlockSession && getRemainingMinutes(unlockSession.unlockedUntil) > 0);
+  const hasActiveAdUnlock = Boolean(
+    user &&
+      unlockSession &&
+      unlockSession.serverVerified &&
+      getRemainingMinutes(unlockSession.unlockedUntil) > 0
+  );
   const hasPurchased = Boolean(user?.purchasedVideoIds.includes(video.id));
   const isUnlocked =
     video.accessType === 'premium' ? hasPurchased : hasActiveAdUnlock;
@@ -478,6 +500,7 @@ export function VideoDetailsPage() {
         open={unlockModalOpen}
         video={video}
         assignedAdUrls={assignedAdUrls}
+        initialCompletedAdIds={savedCompletedAdIds}
         onClose={() => setUnlockModalOpen(false)}
         onUnlocked={() => setUnlockModalOpen(false)}
       />

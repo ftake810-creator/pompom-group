@@ -1,5 +1,5 @@
 import { API_CONFIG } from './apiConfig';
-import { apiRequest } from './apiClient';
+import { apiRequest, notifyUnauthorized } from './apiClient';
 
 export type MediaAssetType = 'video' | 'thumbnail' | 'banner' | 'logo';
 
@@ -96,13 +96,25 @@ export async function uploadMediaFile(
   file: File,
   assetType: MediaAssetType,
   onProgress?: (percent: number, uploadedBytes: number, totalBytes: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  scope: 'admin' | 'creator' = 'admin'
 ): Promise<UploadedMediaAsset> {
   const validationError =
     assetType === 'video' ? validateVideoFile(file) : validateImageFile(file);
   if (validationError) {
     throw new Error(validationError);
   }
+
+  const initPath =
+    scope === 'creator' ? API_CONFIG.endpoints.mediaInit : API_CONFIG.endpoints.admin.mediaInit;
+  const chunkPath = (assetId: string, idx: number) =>
+    scope === 'creator'
+      ? API_CONFIG.endpoints.mediaChunk(assetId, idx)
+      : API_CONFIG.endpoints.admin.mediaChunk(assetId, idx);
+  const completePath = (assetId: string) =>
+    scope === 'creator'
+      ? API_CONFIG.endpoints.mediaComplete(assetId)
+      : API_CONFIG.endpoints.admin.mediaComplete(assetId);
 
   const mimeType = inferMimeType(file, assetType);
   onProgress?.(0, 0, file.size);
@@ -113,7 +125,7 @@ export async function uploadMediaFile(
     totalChunks: number;
     storageBackend: 'd1' | 'r2';
     url: string;
-  }>(API_CONFIG.endpoints.admin.mediaInit, {
+  }>(initPath, {
     method: 'POST',
     body: {
       assetType,
@@ -143,26 +155,30 @@ export async function uploadMediaFile(
     while (attempts < 2 && !uploaded) {
       attempts++;
       try {
-        const res = await fetch(
-          `${API_CONFIG.baseUrl}${API_CONFIG.endpoints.admin.mediaChunk(init.assetId, i)}`,
-          {
-            method: 'PUT',
-            credentials: 'include',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'X-Requested-With': 'XMLHttpRequest',
-            },
-            body: chunkBuf,
-            signal,
-          }
-        );
+        const res = await fetch(`${API_CONFIG.baseUrl}${chunkPath(init.assetId, i)}`, {
+          method: 'PUT',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: chunkBuf,
+          signal,
+        });
         if (!res.ok) {
           let message = `Chunk upload failed (HTTP ${res.status})`;
           try {
-            const payload = (await res.json()) as { error?: string };
+            const payload = (await res.json()) as { error?: string; code?: string };
             if (payload.error) message = payload.error;
-          } catch {
-            // keep default message
+            if (res.status === 401) {
+              notifyUnauthorized(payload.code, message);
+              throw new Error(message || 'Your session has expired. Please sign in again.');
+            }
+          } catch (innerErr) {
+            if (res.status === 401) {
+              notifyUnauthorized(undefined, 'Your session has expired. Please sign in again.');
+              throw innerErr instanceof Error ? innerErr : new Error('Your session has expired. Please sign in again.');
+            }
           }
           throw new Error(message);
         }
@@ -170,6 +186,9 @@ export async function uploadMediaFile(
       } catch (err) {
         if (signal?.aborted) throw new Error('Upload cancelled.');
         lastErr = err instanceof Error ? err : new Error('Network upload error.');
+        if (lastErr.message.toLowerCase().includes('session') || lastErr.message.toLowerCase().includes('authentication')) {
+          throw lastErr;
+        }
       }
     }
     if (!uploaded) {
@@ -181,13 +200,10 @@ export async function uploadMediaFile(
     onProgress?.(pct, uploadedBytes, file.size);
   }
 
-  const completed = await apiRequest<{ asset: UploadedMediaAsset }>(
-    API_CONFIG.endpoints.admin.mediaComplete(init.assetId),
-    {
-      method: 'POST',
-      signal,
-    }
-  );
+  const completed = await apiRequest<{ asset: UploadedMediaAsset }>(completePath(init.assetId), {
+    method: 'POST',
+    signal,
+  });
 
   onProgress?.(100, file.size, file.size);
   return completed.asset;

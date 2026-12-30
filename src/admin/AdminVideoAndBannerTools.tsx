@@ -125,15 +125,25 @@ export function DeviceImageUploader({
   );
 }
 
-export function AdminManageVideosPage({ onUploadClick }: { onUploadClick: () => void }) {
-  const { categories, pushToast, requestConfirm } = usePlatform();
+export function AdminManageVideosPage({
+  onUploadClick,
+  initialFilter = 'all',
+}: {
+  onUploadClick: () => void;
+  initialFilter?: 'all' | 'approved' | 'pending' | 'rejected';
+}) {
+  const { categories, pushToast, requestConfirm, refreshCatalog } = usePlatform();
   const { lang } = useLanguage();
   const [videos, setVideos] = useState<AdminVideoRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<'all' | 'approved' | 'pending' | 'rejected'>('all');
+  const [filter, setFilter] = useState<'all' | 'approved' | 'pending' | 'rejected'>(initialFilter);
   const [editing, setEditing] = useState<AdminVideoRow | null>(null);
+
+  useEffect(() => {
+    setFilter(initialFilter);
+  }, [initialFilter]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -142,7 +152,7 @@ export function AdminManageVideosPage({ onUploadClick }: { onUploadClick: () => 
       const res = await adminApi.getVideos();
       setVideos(res.videos);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load videos from database.');
+      setError(err instanceof Error ? err.message : 'Unable to load posts from database.');
     } finally {
       setLoading(false);
     }
@@ -170,21 +180,22 @@ export function AdminManageVideosPage({ onUploadClick }: { onUploadClick: () => 
     try {
       await adminApi.updateVideo(v.id, { status: next });
       setVideos((prev) => prev.map((item) => (item.id === v.id ? { ...item, status: next } : item)));
+      void refreshCatalog();
       pushToast({
         variant: 'success',
-        title: next === 'approved' ? 'Video published' : next === 'rejected' ? 'Video rejected/unpublished' : 'Video set to pending',
+        title: next === 'approved' ? 'Post published' : next === 'rejected' ? 'Post unpublished' : 'Post set to pending',
       });
     } catch (err) {
       pushToast({
         variant: 'error',
-        title: err instanceof Error ? err.message : 'Failed to update video status.',
+        title: err instanceof Error ? err.message : 'Failed to update post status.',
       });
     }
   };
 
   const handleDelete = (v: AdminVideoRow) => {
     requestConfirm({
-      title: 'Delete Video',
+      title: 'Delete Post',
       description: `Permanently delete "${v.titleEn}" from the database?`,
       destructive: true,
       confirmLabel: 'Delete',
@@ -192,11 +203,12 @@ export function AdminManageVideosPage({ onUploadClick }: { onUploadClick: () => 
         try {
           await adminApi.deleteVideo(v.id);
           setVideos((prev) => prev.filter((item) => item.id !== v.id));
-          pushToast({ variant: 'warning', title: 'Video deleted' });
+          void refreshCatalog();
+          pushToast({ variant: 'warning', title: 'Post deleted' });
         } catch (err) {
           pushToast({
             variant: 'error',
-            title: err instanceof Error ? err.message : 'Failed to delete video.',
+            title: err instanceof Error ? err.message : 'Failed to delete post.',
           });
         }
       },
@@ -212,7 +224,7 @@ export function AdminManageVideosPage({ onUploadClick }: { onUploadClick: () => 
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search videos..."
+            placeholder="Search posts..."
             className="h-10 w-full rounded-xl border border-white/10 bg-[#0D1324] pl-9 pr-3 text-sm text-white placeholder-[#64748B] focus:border-[#FF1E42]/70 focus:outline-none"
           />
         </div>
@@ -231,7 +243,7 @@ export function AdminManageVideosPage({ onUploadClick }: { onUploadClick: () => 
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-4 text-xs font-semibold text-white"
           >
             <Plus className="h-4 w-4" />
-            Upload Video
+            Create New Post
           </button>
         </div>
       </div>
@@ -275,9 +287,13 @@ export function AdminManageVideosPage({ onUploadClick }: { onUploadClick: () => 
       ) : filtered.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-10 text-center">
           <Film className="mx-auto h-8 w-8 text-[#64748B]" />
-          <p className="mt-3 text-sm font-medium text-white">No videos found</p>
+          <p className="mt-3 text-sm font-medium text-white">
+            {filter === 'pending' ? 'No pending posts awaiting review' : 'No posts found'}
+          </p>
           <p className="mt-1 text-xs text-[#94A3B8]">
-            Upload your first video with real file storage and automatic 5-ad assignment.
+            {filter === 'pending'
+              ? 'Creator submissions will appear here for approval or rejection.'
+              : 'Create your first image post with persistent storage and automatic 5-ad assignment.'}
           </p>
         </div>
       ) : (
@@ -360,8 +376,8 @@ export function AdminManageVideosPage({ onUploadClick }: { onUploadClick: () => 
             <table className="w-full min-w-[820px] text-left text-sm">
               <thead className="border-b border-white/[0.07] text-xs text-[#94A3B8]">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Video</th>
-                  <th className="px-4 py-3 font-medium">Parts / Ads</th>
+                  <th className="px-4 py-3 font-medium">Post</th>
+                  <th className="px-4 py-3 font-medium">Type / Ads</th>
                   <th className="px-4 py-3 font-medium">Access</th>
                   <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-4 py-3 font-medium text-right">Views</th>
@@ -484,9 +500,10 @@ function EditVideoModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const { pushToast } = usePlatform();
+  const { pushToast, refreshCatalog } = usePlatform();
   const [titleEn, setTitleEn] = useState(video.titleEn);
   const [titleBn, setTitleBn] = useState(video.titleBn);
+  const [creatorName, setCreatorName] = useState(video.creatorName);
   const [descriptionEn, setDescriptionEn] = useState(video.descriptionEn);
   const [categorySlug, setCategorySlug] = useState(video.categorySlug);
   const [accessType, setAccessType] = useState<AccessType>(video.accessType);
@@ -507,6 +524,7 @@ function EditVideoModal({
       await adminApi.updateVideo(video.id, {
         titleEn: titleEn.trim(),
         titleBn: titleBn.trim() || titleEn.trim(),
+        creatorName: creatorName.trim() || undefined,
         descriptionEn: descriptionEn.trim(),
         descriptionBn: descriptionEn.trim(),
         categorySlug,
@@ -517,12 +535,13 @@ function EditVideoModal({
         thumbnailAssetId,
         bannerAssetId,
       });
-      pushToast({ variant: 'success', title: 'Video changes saved' });
+      void refreshCatalog();
+      pushToast({ variant: 'success', title: 'Post changes saved' });
       onSaved();
     } catch (err) {
       pushToast({
         variant: 'error',
-        title: err instanceof Error ? err.message : 'Failed to save video changes.',
+        title: err instanceof Error ? err.message : 'Failed to save post changes.',
       });
     } finally {
       setSaving(false);
@@ -539,7 +558,7 @@ function EditVideoModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
-          <h3 className="text-base font-bold text-white">Edit Video Details</h3>
+          <h3 className="text-base font-bold text-white">Edit Post Details</h3>
           <button
             type="button"
             onClick={onClose}
@@ -551,7 +570,7 @@ function EditVideoModal({
         <form onSubmit={handleSave} className="flex-1 space-y-4 overflow-y-auto p-5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-xs text-[#CBD5E1]">
-              <span>Title (English) *</span>
+              <span>Post Title *</span>
               <input
                 type="text"
                 required
@@ -561,15 +580,24 @@ function EditVideoModal({
               />
             </label>
             <label className="space-y-1 text-xs text-[#CBD5E1]">
-              <span>Title (Bengali)</span>
+              <span>Creator Name</span>
               <input
                 type="text"
-                value={titleBn}
-                onChange={(e) => setTitleBn(e.target.value)}
+                value={creatorName}
+                onChange={(e) => setCreatorName(e.target.value)}
                 className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-sm text-white"
               />
             </label>
           </div>
+          <label className="block space-y-1 text-xs text-[#CBD5E1]">
+            <span>Title (Bengali, optional)</span>
+            <input
+              type="text"
+              value={titleBn}
+              onChange={(e) => setTitleBn(e.target.value)}
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-sm text-white"
+            />
+          </label>
           <label className="block space-y-1 text-xs text-[#CBD5E1]">
             <span>Description</span>
             <textarea
@@ -691,7 +719,7 @@ function EditVideoModal({
 }
 
 export function AdminBannersPage() {
-  const { pushToast, requestConfirm } = usePlatform();
+  const { pushToast, requestConfirm, refreshCatalog } = usePlatform();
   const [banners, setBanners] = useState<AdminBannerRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -755,6 +783,7 @@ export function AdminBannersPage() {
       });
       pushToast({ variant: 'success', title: editingId ? 'Banner updated' : 'Banner published' });
       resetForm();
+      void refreshCatalog();
       await load();
     } catch (err) {
       pushToast({ variant: 'error', title: err instanceof Error ? err.message : 'Failed to save banner.' });
@@ -767,6 +796,7 @@ export function AdminBannersPage() {
     try {
       await adminApi.saveBanner({ ...b, active: !b.active });
       setBanners((prev) => prev.map((x) => (x.id === b.id ? { ...x, active: !x.active } : x)));
+      void refreshCatalog();
     } catch (err) {
       pushToast({ variant: 'error', title: err instanceof Error ? err.message : 'Failed to update banner.' });
     }
@@ -782,6 +812,7 @@ export function AdminBannersPage() {
         try {
           await adminApi.deleteBanner(b.id);
           setBanners((prev) => prev.filter((x) => x.id !== b.id));
+          void refreshCatalog();
           pushToast({ variant: 'warning', title: 'Banner deleted' });
         } catch (err) {
           pushToast({ variant: 'error', title: err instanceof Error ? err.message : 'Delete failed.' });
@@ -934,7 +965,7 @@ export function AdminBannersPage() {
 }
 
 export function AdminThumbnailsPage() {
-  const { pushToast, requestConfirm } = usePlatform();
+  const { pushToast, requestConfirm, refreshCatalog } = usePlatform();
   const [videos, setVideos] = useState<AdminVideoRow[]>([]);
   const [assets, setAssets] = useState<AdminMediaAsset[]>([]);
   const [loading, setLoading] = useState(true);
@@ -966,7 +997,8 @@ export function AdminThumbnailsPage() {
           v.id === videoId ? { ...v, thumbnailAssetId: asset.id, thumbnailUrl: asset.url } : v
         )
       );
-      pushToast({ variant: 'success', title: 'Video thumbnail replaced' });
+      pushToast({ variant: 'success', title: 'Post thumbnail replaced' });
+      void refreshCatalog();
       void load();
     } catch (err) {
       pushToast({
@@ -1005,7 +1037,7 @@ export function AdminThumbnailsPage() {
         <div>
           <h2 className="text-lg font-bold text-white">Thumbnail Management</h2>
           <p className="text-xs text-[#94A3B8]">
-            Upload and replace 16:9 video thumbnails directly from your device, and clean up unused images.
+            Upload and replace 16:9 post thumbnails directly from your device, and clean up unused images.
           </p>
         </div>
         <button
@@ -1026,7 +1058,7 @@ export function AdminThumbnailsPage() {
 
       {videos.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.08] bg-[#0D1324] p-8 text-center text-xs text-[#94A3B8]">
-          No uploaded videos yet. Thumbnails appear here after uploading videos.
+          No uploaded posts yet. Thumbnails appear here after publishing posts.
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">

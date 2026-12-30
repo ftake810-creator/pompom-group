@@ -85,6 +85,8 @@ export interface VideoItem {
   trending?: boolean;
   commentsCount: number;
   consentDeclared: boolean;
+  /** 'image_post' for single-image video-style posts (default), 'video' for legacy multi-part video rows. */
+  contentType?: 'image_post' | 'video';
   /** Protected stream path is never exposed in public frontend payloads. */
   protectedStreamRequired: boolean;
 }

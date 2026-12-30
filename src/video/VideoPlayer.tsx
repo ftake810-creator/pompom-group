@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Crown,
+  Eye,
   Lock,
   Maximize2,
   Minimize2,
-  Pause,
-  Play,
   RotateCcw,
-  Settings,
-  Subtitles,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { MediaFrame } from '../components/MediaFrame';
 import { useLanguage } from '../context/LanguageContext';
@@ -34,11 +29,13 @@ interface VideoPlayerProps {
   onRequestPurchase: () => void;
 }
 
+const IMAGE_SESSION_SECONDS = 30;
+
 /**
- * Modern custom video player interface.
- * Never embeds or exposes protected stream URLs in frontend source code.
- * Free or unlocked items run a smooth interactive preview player shell ready
- * to attach to signed HLS/MP4 streams returned by the Cloudflare Worker.
+ * Video-Style Post Viewer.
+ * - For legacy multi-part video rows with uploaded `/api/media/*` parts, plays via native `<video>`.
+ * - For single-image posts, renders the uploaded image prominently in a cinematic frame
+ *   with an honest viewing session progress bar (never pretends a static image is a video stream).
  */
 export function VideoPlayer({
   video,
@@ -48,13 +45,8 @@ export function VideoPlayer({
   onRequestUnlock,
   onRequestPurchase,
 }: VideoPlayerProps) {
-  const { lang, t } = useLanguage();
-  const [playing, setPlaying] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [progress, setProgress] = useState(14);
-  const [captionsOn, setCaptionsOn] = useState(true);
-  const [quality, setQuality] = useState(video.qualityOptions[0] ?? '1080p HD');
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const { lang } = useLanguage();
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [activePartIndex, setActivePartIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -66,21 +58,21 @@ export function VideoPlayer({
 
   const title = lang === 'bn' ? video.titleBn : video.titleEn;
   const remainingMins = getRemainingMinutes(unlockSession?.unlockedUntil);
+  const displayImage = video.thumbnailUrl || video.bannerUrl;
 
   useEffect(() => {
-    setPlaying(false);
-    setProgress(12);
+    setElapsedSec(0);
     setActivePartIndex(0);
-    setQuality(video.qualityOptions[0] ?? '1080p HD');
-  }, [video.id, video.qualityOptions]);
+  }, [video.id]);
 
+  // Honest viewing session elapsed bar for unlocked image posts
   useEffect(() => {
-    if (!playing || !isUnlocked) return;
+    if (!isUnlocked || activePart) return;
     const timer = window.setInterval(() => {
-      setProgress((prev) => (prev >= 100 ? 0 : +(prev + 0.35).toFixed(2)));
-    }, 300);
+      setElapsedSec((prev) => (prev < IMAGE_SESSION_SECONDS ? prev + 1 : prev));
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, [playing, isUnlocked]);
+  }, [isUnlocked, activePart, video.id]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -107,13 +99,11 @@ export function VideoPlayer({
         setIsFullscreen(true);
         return;
       } catch {
-        // Fallback to CSS fullscreen mode (e.g. iOS Safari or restricted iframe)
+        // Fallback to CSS fullscreen mode for restricted iframes / iOS Safari
       }
     }
     setIsFullscreen(true);
   };
-
-  const elapsedSec = Math.round((progress / 100) * video.durationSec);
 
   if (isUnlocked && activePart) {
     return (
@@ -125,7 +115,7 @@ export function VideoPlayer({
               controls
               playsInline
               preload="metadata"
-              poster={video.thumbnailUrl || undefined}
+              poster={displayImage || undefined}
               src={activePart.streamUrl}
               className="h-full w-full bg-black object-contain"
             />
@@ -156,45 +146,47 @@ export function VideoPlayer({
     );
   }
 
+  const sessionPercent = Math.min(100, Math.round((elapsedSec / IMAGE_SESSION_SECONDS) * 100));
+
   return (
     <div
       ref={containerRef}
-      className={`overflow-hidden rounded-3xl border border-white/10 bg-[#050507] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] ${
-        isFullscreen ? 'fixed inset-0 z-[80] flex flex-col justify-center rounded-none border-0 bg-black p-2 sm:p-4' : ''
+      className={`overflow-hidden rounded-3xl border border-[#1B253A] bg-[#060912] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] ${
+        isFullscreen
+          ? 'fixed inset-0 z-[80] flex flex-col justify-center rounded-none border-0 bg-black p-2 sm:p-4'
+          : ''
       }`}
     >
       <MediaFrame
-        src={video.thumbnailUrl}
+        src={displayImage}
         alt={title}
         fallbackGradient={video.fallbackGradient}
         aspectClass={isFullscreen ? 'h-full w-full' : 'aspect-video'}
-        imgClassName={playing ? 'scale-[1.03] brightness-90' : 'brightness-75'}
+        imgClassName={isUnlocked ? 'object-contain bg-black' : 'brightness-50 blur-[6px] scale-[1.03]'}
       >
-        {/* Top gradient scrim */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/85 to-transparent" />
+        {/* Subtle top gradient scrim */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/80 to-transparent" />
 
-        {/* Subtle playback indicator */}
-        <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-3">
+        {/* Top status row */}
+        <div className="absolute left-3 right-3 top-3 flex items-center justify-between gap-3">
           <div className="min-w-0">
             {isUnlocked && unlockSession && remainingMins > 0 && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1 text-xs font-medium text-emerald-400 backdrop-blur-md ring-1 ring-emerald-500/30 tabular-nums">
-                {unlockSession.linkVisitOnly
-                  ? `Unlocked · ${remainingMins}m remaining`
-                  : unlockSession.previewMode
-                    ? `UI Preview · ${remainingMins}m left`
-                    : `Unlocked · ${remainingMins}m remaining`}
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/75 px-3 py-1 text-xs font-medium text-emerald-400 ring-1 ring-emerald-500/30 backdrop-blur-md tabular-nums">
+                {lang === 'bn'
+                  ? `আনলকড · ${remainingMins} মিনিট বাকি`
+                  : `Unlocked · ${remainingMins}m remaining`}
               </span>
             )}
           </div>
-          <span className="rounded-md bg-black/70 px-2.5 py-1 font-mono text-[11px] font-semibold text-white backdrop-blur-md ring-1 ring-white/10">
-            {quality}
+          <span className="rounded-md bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white ring-1 ring-white/10 backdrop-blur-md">
+            {lang === 'bn' ? 'ইমেজ পোস্ট' : 'Image Post'}
           </span>
         </div>
 
         {/* Locked Overlay */}
         {!isUnlocked ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center overflow-y-auto bg-[radial-gradient(circle_at_center,rgba(217,4,41,0.22)_0%,rgba(5,5,7,0.88)_65%)] p-3.5 text-center backdrop-blur-[4px] sm:p-6">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-[#FF1E42]/60 bg-[#FF1E42]/20 text-[#FF3B5C] neon-badge-glow sm:h-16 sm:w-16">
+          <div className="absolute inset-0 flex flex-col items-center justify-center overflow-y-auto bg-[radial-gradient(circle_at_center,rgba(217,4,41,0.22)_0%,rgba(6,9,18,0.88)_65%)] p-4 text-center backdrop-blur-[3px] sm:p-6">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-[#FF1E42]/60 bg-[#FF1E42]/20 text-[#FF3B5C] sm:h-16 sm:w-16">
               {video.accessType === 'premium' ? (
                 <Crown className="h-5 w-5 sm:h-8 sm:w-8" />
               ) : (
@@ -202,174 +194,94 @@ export function VideoPlayer({
               )}
             </span>
 
-            <h3 className="mt-2.5 max-w-md text-base font-bold text-white text-balance sm:mt-4 sm:text-xl md:text-2xl">
+            <h3 className="mt-3 max-w-md text-base font-bold text-white text-balance sm:mt-4 sm:text-xl md:text-2xl">
               {video.accessType === 'premium'
                 ? lang === 'bn'
-                  ? 'প্রিমিয়াম কন্টেন্ট লক করা আছে'
-                  : 'Premium Release Locked'
-                : t('video.unlockToWatch')}
+                  ? 'প্রিমিয়াম পোস্ট লক করা আছে'
+                  : 'Premium Post Locked'
+                : lang === 'bn'
+                  ? 'পোস্টটি দেখতে আনলক করুন'
+                  : 'Unlock to View Post'}
             </h3>
 
-            <p className="mt-1.5 line-clamp-2 max-w-md text-xs text-[#CFCFD8] sm:mt-2 sm:line-clamp-none sm:text-sm">
+            <p className="mt-1.5 line-clamp-2 max-w-md text-xs text-[#CBD5E1] sm:mt-2 sm:line-clamp-none sm:text-sm">
               {video.accessType === 'premium'
                 ? lang === 'bn'
-                  ? 'এই এক্সক্লুসিভ ভিডিওটি দেখতে ভেরিফায়েড পেমেন্টের মাধ্যমে অ্যাক্সেস কিনুন। সুরক্ষিত স্ট্রিম URL পাবলিকভাবে প্রকাশ করা হয় না।'
-                  : 'Purchase verified access to unlock this creator release. Protected stream URLs are never exposed publicly.'
+                  ? 'এই এক্সক্লুসিভ পোস্টটি দেখতে ভেরিফায়েড পেমেন্টের মাধ্যমে অ্যাক্সেস কিনুন।'
+                  : 'Purchase access to view this exclusive creator image post.'
                 : lang === 'bn'
-                  ? 'ভিডিওটি প্লে করতে ৫টি স্পনসর লিংক-ভিজিট ধাপ (১/৫ থেকে ৫/৫) সম্পন্ন করুন। এটি লিংক-ভিজিট ধাপ হিসেবে সংরক্ষিত হয়, একবার শেষ হলে আবার দেখতে হবে না।'
-                  : 'Complete the 5-step sponsor link-visit sequence (1/5 to 5/5) to unlock playback. Steps are recorded as link-visit steps rather than verified third-party ad views.'}
+                  ? 'এই ইমেজ পোস্টটি আনলক করতে ৫টি বিজ্ঞাপন ধাপ (প্রতিটি ৫ সেকেন্ড কাউন্টডাউন) সম্পন্ন করুন।'
+                  : 'Complete 5 short advertisement steps (5-second countdown each) to unlock and view this full image post.'}
             </p>
 
-            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2.5 sm:mt-6 sm:gap-3">
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 sm:mt-6">
               {video.accessType === 'premium' ? (
                 <button
                   type="button"
                   onClick={onRequestPurchase}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-6 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.03] crimson-glow sm:min-h-[46px] sm:px-7 sm:text-sm"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-6 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.03] sm:min-h-[48px] sm:px-7 sm:text-sm"
                 >
                   <Crown className="h-4 w-4" />
-                  {t('video.purchaseToWatch')} ({formatCurrencyBdt(video.priceBdt ?? 299, lang)})
+                  {lang === 'bn' ? 'অ্যাক্সেস কিনুন' : 'Purchase Access'} (
+                  {formatCurrencyBdt(video.priceBdt ?? 299, lang)})
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={onRequestUnlock}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-6 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.03] crimson-glow sm:min-h-[46px] sm:px-7 sm:text-sm"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-gradient-to-r from-[#D90429] to-[#FF1E42] px-6 py-2 text-xs font-semibold text-white transition-transform hover:scale-[1.03] sm:min-h-[48px] sm:px-7 sm:text-sm"
                 >
-                  <Play className="h-4 w-4 fill-current" />
-                  {t('video.watchVideo')}
+                  <Eye className="h-4 w-4" />
+                  {lang === 'bn' ? 'আনলক করুন (৫টি অ্যাড)' : 'Unlock to View (5 Ads)'}
                 </button>
               )}
             </div>
           </div>
         ) : (
-          <>
-            {/* Center play/pause trigger */}
-            <button
-              type="button"
-              onClick={() => setPlaying((p) => !p)}
-              className="absolute inset-0 flex items-center justify-center bg-transparent transition-colors hover:bg-black/15"
-              aria-label={playing ? 'Pause video' : 'Play video'}
-            >
-              {!playing && (
-                <span className="flex h-16 w-16 items-center justify-center rounded-full bg-[#ED073B] text-white shadow-2xl shadow-[#ED073B]/50 transition-transform hover:scale-105">
-                  <Play className="ml-1 h-7 w-7 fill-current" />
-                </span>
-              )}
-            </button>
+          /* Honest Viewing Session Bar for Unlocked Image Posts */
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-3 pt-10 sm:px-4">
+            <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#D90429] to-[#FF1E42] transition-all duration-700"
+                style={{ width: `${sessionPercent}%` }}
+              />
+            </div>
 
-            {/* Sample caption preview bar when playing */}
-            {playing && captionsOn && (
-              <div className="pointer-events-none absolute right-4 bottom-20 left-4 flex justify-center">
-                <span className="rounded-lg bg-black/75 px-3 py-1.5 text-xs text-white backdrop-blur-sm">
-                  {lang === 'bn'
-                    ? 'প্রিভিউ প্লেয়ার — লাইভ স্ট্রিম URL Cloudflare Worker থেকে যুক্ত হবে'
-                    : 'Preview player — signed stream attaches from Cloudflare Worker endpoint'}
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex min-w-0 items-center gap-2 text-[#E2E8F0]">
+                <Eye className="h-4 w-4 shrink-0 text-[#FF1E42]" />
+                <span className="truncate font-medium">
+                  {lang === 'bn' ? 'ভিউয়িং সেশন' : 'Viewing Session'}
+                </span>
+                <span className="font-mono text-[11px] text-[#94A3B8] tabular-nums">
+                  {formatDuration(elapsedSec)}
                 </span>
               </div>
-            )}
 
-            {/* Player controls bar */}
-            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-2.5 pt-8 pb-2.5 sm:px-4 sm:pb-3">
-              {/* Timeline scrubber */}
-              <div className="mb-2 flex items-center gap-3 sm:mb-2.5">
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={0.5}
-                  value={progress}
-                  onChange={(e) => setProgress(Number(e.target.value))}
-                  aria-label="Seek timeline"
-                  className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/25 accent-[#ED073B]"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-1 sm:gap-2">
-                <div className="flex min-w-0 items-center gap-0.5 sm:gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPlaying((p) => !p)}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-white transition-colors hover:bg-white/15 sm:h-9 sm:w-9"
-                    aria-label={playing ? 'Pause' : 'Play'}
-                  >
-                    {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProgress(0)}
-                    className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white min-[380px]:flex"
-                    aria-label="Restart"
-                  >
-                    <RotateCcw className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMuted((m) => !m)}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white sm:h-9 sm:w-9"
-                    aria-label={muted ? 'Unmute' : 'Mute'}
-                  >
-                    {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                  </button>
-                  <span className="truncate pl-0.5 font-mono text-[11px] text-[#CCCCCC] tabular-nums sm:ml-1 sm:text-xs">
-                    {formatDuration(elapsedSec)} / {formatDuration(video.durationSec)}
-                  </span>
-                </div>
-
-                <div className="relative flex shrink-0 items-center gap-0.5 sm:gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setCaptionsOn((c) => !c)}
-                    className={`flex h-10 w-10 items-center justify-center rounded-lg transition-colors hover:bg-white/15 sm:h-9 sm:w-9 ${
-                      captionsOn ? 'text-[#FF426B]' : 'text-[#CCCCCC]'
-                    }`}
-                    aria-label="Toggle captions"
-                  >
-                    <Subtitles className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSettingsOpen((s) => !s)}
-                    className="flex h-10 w-10 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white sm:h-9 sm:w-9"
-                    aria-label="Quality settings"
-                  >
-                    <Settings className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleFullscreen}
-                    className="flex h-10 w-10 items-center justify-center rounded-lg text-[#CCCCCC] transition-colors hover:bg-white/15 hover:text-white sm:h-9 sm:w-9"
-                    aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-                  >
-                    {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-                  </button>
-
-                  {settingsOpen && (
-                    <div className="absolute right-0 bottom-11 w-36 rounded-xl border border-white/10 bg-[#15151D] p-1.5 shadow-2xl">
-                      <p className="px-2 py-1 text-[10px] font-semibold text-[#888888]">Quality</p>
-                      {video.qualityOptions.map((q) => (
-                        <button
-                          key={q}
-                          type="button"
-                          onClick={() => {
-                            setQuality(q);
-                            setSettingsOpen(false);
-                          }}
-                          className={`block w-full rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                            quality === q
-                              ? 'bg-[#ED073B]/20 font-semibold text-[#FF426B]'
-                              : 'text-[#DDDDDD] hover:bg-white/5'
-                          }`}
-                        >
-                          {q}
-                        </button>
-                      ))}
-                    </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setElapsedSec(0)}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#CBD5E1] hover:bg-white/15 hover:text-white"
+                  aria-label="Reset viewing timer"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#CBD5E1] hover:bg-white/15 hover:text-white"
+                  aria-label={isFullscreen ? 'Exit fullscreen' : 'View fullscreen'}
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="h-4 w-4" />
+                  ) : (
+                    <Maximize2 className="h-4 w-4" />
                   )}
-                </div>
+                </button>
               </div>
             </div>
-          </>
+          </div>
         )}
       </MediaFrame>
     </div>

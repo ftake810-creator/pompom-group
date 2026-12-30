@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { AlertCircle, ShieldCheck } from 'lucide-react';
 import { LoginForm } from '../auth/LoginForm';
 import { RegisterForm } from '../auth/RegisterForm';
@@ -10,9 +10,16 @@ import type { UserRole } from '../types';
 
 export function AuthPage() {
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const { canClaimAdmin, setupAdmin, authLoading, clearAuthError } = useAuth();
+  const { canClaimAdmin, setupAdmin, authLoading, clearAuthError, sessionNotice, clearSessionNotice } =
+    useAuth();
   const { lang, t } = useLanguage();
   const navigate = useNavigate();
+  const location = useLocation();
+  const rawFrom = (location.state as { from?: string } | null)?.from;
+  const safeFrom =
+    typeof rawFrom === 'string' && rawFrom.startsWith('/') && !rawFrom.startsWith('//')
+      ? rawFrom
+      : null;
 
   // First-run admin claim form state (rendered ONLY when backend reports zero admins & unset secrets)
   const [adminName, setAdminName] = useState('');
@@ -23,6 +30,15 @@ export function AuthPage() {
   const [adminError, setAdminError] = useState<string | null>(null);
 
   const handleAuthSuccess = (role: UserRole) => {
+    clearSessionNotice();
+    if (safeFrom) {
+      if (safeFrom.startsWith('/admin') && role !== 'admin') {
+        navigate('/dashboard');
+        return;
+      }
+      navigate(safeFrom, { replace: true });
+      return;
+    }
     if (role === 'admin') navigate('/admin');
     else if (role === 'creator') navigate('/creator');
     else navigate('/dashboard');
@@ -80,6 +96,13 @@ export function AuthPage() {
             : 'Independent POM POM GROUP authentication powered by Cloudflare D1.'}
         </p>
       </div>
+
+      {sessionNotice && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-100">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <span>{sessionNotice}</span>
+        </div>
+      )}
 
       <div className="rounded-2xl border border-white/10 bg-[#15151D] p-4 sm:p-6 shadow-2xl">
         <div className="mb-5 flex border-b border-white/10">
