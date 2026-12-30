@@ -59,6 +59,12 @@ export const API_CONFIG = {
       comments: (id: string) => `/api/videos/${encodeURIComponent(id)}/comments`,
     },
 
+    // Authenticated creator post management (owner-verified on backend)
+    creator: {
+      posts: '/api/creator/posts',
+      post: (id: string) => `/api/creator/posts/${encodeURIComponent(id)}`,
+    },
+
     // Five-ad link-visit unlock flow (recorded transparently on D1)
     adUnlock: {
       startStep: '/api/ad-unlock/step/start',

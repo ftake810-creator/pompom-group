@@ -21,12 +21,13 @@ export function CategoryPage() {
 
   const filteredVideos = useMemo(() => {
     const q = localQuery.trim().toLowerCase();
+    const byNewest = (a: (typeof videos)[number], b: (typeof videos)[number]) =>
+      (b.createdAt || b.uploadDate).localeCompare(a.createdAt || a.uploadDate);
     return videos
       .filter((v) => v.status === 'approved')
       .filter((v) => {
-        if (!slug || slug === 'all') return true;
-        if (slug === 'trending') return Boolean(v.trending);
-        if (slug === 'premium') return v.accessType === 'premium';
+        if (!slug || slug === 'all' || slug === 'trending') return true;
+        if (slug === 'premium') return v.categorySlug === 'premium' || v.accessType === 'premium';
         return v.categorySlug === slug;
       })
       .filter((v) => (accessFilter === 'all' ? true : v.accessType === accessFilter))
@@ -36,13 +37,15 @@ export function CategoryPage() {
           v.titleEn.toLowerCase().includes(q) ||
           v.titleBn.toLowerCase().includes(q) ||
           v.creatorName.toLowerCase().includes(q) ||
-          v.categorySlug.toLowerCase().includes(q)
+          v.categorySlug.toLowerCase().includes(q) ||
+          (v.descriptionEn || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
-        if (sortBy === 'views') return b.views - a.views;
-        if (sortBy === 'likes') return b.likes - a.likes;
-        return b.uploadDate.localeCompare(a.uploadDate);
+        if (sortBy === 'views') return b.views - a.views || byNewest(a, b);
+        if (sortBy === 'likes') return b.likes - a.likes || byNewest(a, b);
+        if (slug === 'trending') return b.views - a.views || byNewest(a, b);
+        return byNewest(a, b);
       });
   }, [videos, slug, accessFilter, localQuery, sortBy]);
 

@@ -59,6 +59,7 @@ interface ApiVideoPayload {
   assignedAdsCount?: number;
   contentType?: 'image_post' | 'video';
   uploadDate?: string;
+  createdAt?: string;
 }
 
 const FALLBACK_GRADIENTS = [
@@ -89,6 +90,7 @@ function mapApiVideoToItem(row: ApiVideoPayload, idx: number, savedAdsMap: Recor
     views: Number(row.views ?? 0),
     likes: Number(row.likes ?? 0),
     uploadDate: row.uploadDate || new Date().toISOString().slice(0, 10),
+    createdAt: row.createdAt || row.uploadDate || new Date().toISOString(),
     categorySlug: row.categorySlug || 'entertainment',
     channelId: row.channelId,
     creatorName: row.creatorName || 'POM POM GROUP',
@@ -102,7 +104,7 @@ function mapApiVideoToItem(row: ApiVideoPayload, idx: number, savedAdsMap: Recor
     assignedAdUrls,
     status: row.status ?? 'approved',
     featuredHero: Boolean(row.featuredHero),
-    trending: Number(row.views ?? 0) > 0,
+    trending: true,
     commentsCount: 0,
     consentDeclared: true,
     contentType: row.contentType === 'video' ? 'video' : 'image_post',
@@ -310,6 +312,12 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (settingsRes) {
+        if (
+          Array.isArray(settingsRes.settings?.customCategories) &&
+          settingsRes.settings.customCategories.length > 0
+        ) {
+          setBaseCategories(settingsRes.settings.customCategories);
+        }
         setSiteSettings((prev) => {
           const next: SiteSettings = {
             ...prev,
@@ -330,9 +338,22 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void refreshCatalog();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshCatalog();
+      }
+    }, 30000);
+    const onFocus = () => {
+      void refreshCatalog();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [refreshCatalog]);
 
-  // Derive real category counts from live approved posts only
+  // Derive real category counts from live published ('approved') posts only
   const categories = useMemo<CategoryItem[]>(() => {
     const approved = videos.filter((v) => v.status === 'approved');
     return baseCategories.map((cat) => ({
@@ -340,7 +361,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       videoCount:
         cat.slug === 'trending'
           ? approved.length
-          : approved.filter((v) => v.categorySlug === cat.slug).length,
+          : cat.slug === 'premium'
+            ? approved.filter((v) => v.categorySlug === 'premium' || v.accessType === 'premium').length
+            : approved.filter((v) => v.categorySlug === cat.slug).length,
     }));
   }, [baseCategories, videos]);
 
@@ -693,14 +716,28 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const upsertCategory = (cat: CategoryItem) => {
     setBaseCategories((prev) => {
       const exists = prev.some((c) => c.id === cat.id);
-      return exists ? prev.map((c) => (c.id === cat.id ? cat : c)) : [...prev, cat];
+      const nextCats = exists ? prev.map((c) => (c.id === cat.id ? cat : c)) : [...prev, cat];
+      setSiteSettings((sPrev) => {
+        const nextSettings = { ...sPrev, customCategories: nextCats };
+        writeJsonStorage(SITE_SETTINGS_KEY, nextSettings);
+        return nextSettings;
+      });
+      return nextCats;
     });
-    pushToast({ variant: 'success', title: 'Category saved' });
+    pushToast({ variant: 'success', title: 'Category updated' });
   };
 
   const deleteCategory = (catId: string) => {
-    setBaseCategories((prev) => prev.filter((c) => c.id !== catId));
-    pushToast({ variant: 'warning', title: 'Category deleted' });
+    setBaseCategories((prev) => {
+      const nextCats = prev.filter((c) => c.id !== catId);
+      setSiteSettings((sPrev) => {
+        const nextSettings = { ...sPrev, customCategories: nextCats };
+        writeJsonStorage(SITE_SETTINGS_KEY, nextSettings);
+        return nextSettings;
+      });
+      return nextCats;
+    });
+    pushToast({ variant: 'warning', title: 'Category removed' });
   };
 
   const upsertPlan = (plan: MembershipPlan) => {

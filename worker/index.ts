@@ -1635,19 +1635,63 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   // PUBLIC: Approved Content Catalog & Honest View Counting (no raw ad URLs)
   // ---------------------------------------------------------------------------
   if (path === '/api/videos' && method === 'GET') {
-    const rows = await env.DB.prepare(
-      `SELECT v.id, v.channel_id, v.title_en, v.title_bn, v.description_en, v.description_bn,
-              v.thumbnail_url, v.banner_url, v.duration_sec, v.views, v.likes_count,
-              v.category_slug, v.access_type, v.price_bdt, v.age_restricted, v.status,
-              v.featured_hero, v.parts_count, v.assigned_ad_urls_json, v.creator_display_name,
-              v.content_type, v.created_at,
-              c.name AS creator_name, c.handle AS creator_handle
-       FROM videos v
-       LEFT JOIN creators c ON c.id = v.channel_id
-       WHERE v.status = 'approved'
-       ORDER BY v.featured_hero DESC, v.created_at DESC
-       LIMIT 200`
-    ).all<{
+    const categoryParam = (url.searchParams.get('category') ?? '').trim().toLowerCase();
+    const hasSpecificCategory =
+      categoryParam && categoryParam !== 'all' && categoryParam !== 'trending';
+    const querySql = hasSpecificCategory
+      ? categoryParam === 'premium'
+        ? `SELECT v.id, v.channel_id, v.title_en, v.title_bn, v.description_en, v.description_bn,
+                  v.thumbnail_url, v.banner_url, v.duration_sec, v.views, v.likes_count,
+                  v.category_slug, v.access_type, v.price_bdt, v.age_restricted, v.status,
+                  v.featured_hero, v.parts_count, v.assigned_ad_urls_json, v.creator_display_name,
+                  v.content_type, v.created_at,
+                  c.name AS creator_name, c.handle AS creator_handle
+           FROM videos v
+           LEFT JOIN creators c ON c.id = v.channel_id
+           WHERE v.status = 'approved' AND (v.category_slug = 'premium' OR v.access_type = 'premium')
+           ORDER BY v.featured_hero DESC, v.created_at DESC
+           LIMIT 200`
+        : `SELECT v.id, v.channel_id, v.title_en, v.title_bn, v.description_en, v.description_bn,
+                  v.thumbnail_url, v.banner_url, v.duration_sec, v.views, v.likes_count,
+                  v.category_slug, v.access_type, v.price_bdt, v.age_restricted, v.status,
+                  v.featured_hero, v.parts_count, v.assigned_ad_urls_json, v.creator_display_name,
+                  v.content_type, v.created_at,
+                  c.name AS creator_name, c.handle AS creator_handle
+           FROM videos v
+           LEFT JOIN creators c ON c.id = v.channel_id
+           WHERE v.status = 'approved' AND LOWER(v.category_slug) = ?
+           ORDER BY v.featured_hero DESC, v.created_at DESC
+           LIMIT 200`
+      : categoryParam === 'trending'
+        ? `SELECT v.id, v.channel_id, v.title_en, v.title_bn, v.description_en, v.description_bn,
+                  v.thumbnail_url, v.banner_url, v.duration_sec, v.views, v.likes_count,
+                  v.category_slug, v.access_type, v.price_bdt, v.age_restricted, v.status,
+                  v.featured_hero, v.parts_count, v.assigned_ad_urls_json, v.creator_display_name,
+                  v.content_type, v.created_at,
+                  c.name AS creator_name, c.handle AS creator_handle
+           FROM videos v
+           LEFT JOIN creators c ON c.id = v.channel_id
+           WHERE v.status = 'approved'
+           ORDER BY v.views DESC, v.created_at DESC
+           LIMIT 200`
+        : `SELECT v.id, v.channel_id, v.title_en, v.title_bn, v.description_en, v.description_bn,
+                  v.thumbnail_url, v.banner_url, v.duration_sec, v.views, v.likes_count,
+                  v.category_slug, v.access_type, v.price_bdt, v.age_restricted, v.status,
+                  v.featured_hero, v.parts_count, v.assigned_ad_urls_json, v.creator_display_name,
+                  v.content_type, v.created_at,
+                  c.name AS creator_name, c.handle AS creator_handle
+           FROM videos v
+           LEFT JOIN creators c ON c.id = v.channel_id
+           WHERE v.status = 'approved'
+           ORDER BY v.featured_hero DESC, v.created_at DESC
+           LIMIT 200`;
+
+    const stmt =
+      hasSpecificCategory && categoryParam !== 'premium'
+        ? env.DB.prepare(querySql).bind(categoryParam)
+        : env.DB.prepare(querySql);
+
+    const rows = await stmt.all<{
       id: string;
       channel_id: string;
       title_en: string;
@@ -1707,6 +1751,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
         assignedAdsCount,
         contentType: r.content_type === 'video' ? 'video' : 'image_post',
         uploadDate: (r.created_at ?? '').slice(0, 10),
+        createdAt: r.created_at ?? new Date().toISOString(),
       };
     });
 
@@ -2086,12 +2131,20 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     // Ensure uploader has a creator channel row so foreign keys succeed cleanly
     let channelId = (body?.channelId ?? '').trim();
     const existingChannel = channelId
-      ? await env.DB.prepare(`SELECT id, name FROM creators WHERE id = ? LIMIT 1`)
+      ? await env.DB.prepare(
+          `SELECT id, name, owner_user_id FROM creators WHERE id = ? LIMIT 1`
+        )
           .bind(channelId)
-          .first<{ id: string; name: string }>()
-      : await env.DB.prepare(`SELECT id, name FROM creators WHERE owner_user_id = ? LIMIT 1`)
+          .first<{ id: string; name: string; owner_user_id: string }>()
+      : await env.DB.prepare(
+          `SELECT id, name, owner_user_id FROM creators WHERE owner_user_id = ? LIMIT 1`
+        )
           .bind(user.id)
-          .first<{ id: string; name: string }>();
+          .first<{ id: string; name: string; owner_user_id: string }>();
+
+    if (existingChannel && !isAdminUser && existingChannel.owner_user_id !== user.id) {
+      return jsonResponse({ error: 'Access Denied.' }, { status: 403, headers: cors });
+    }
 
     const customCreatorName = (body?.creatorName ?? '').trim().slice(0, 100);
     let resolvedCreatorName = customCreatorName || user.full_name;
@@ -2139,6 +2192,40 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
       }
       thumbnailAssetId = thumbAsset.id;
       thumbnailUrl = `/api/media/${encodeURIComponent(thumbAsset.id)}`;
+
+      // Prevent duplicate post creation from double-submits or retries reusing the same uploaded asset
+      const dupByAsset = await env.DB.prepare(
+        `SELECT v.id, v.channel_id, v.title_en, v.status, v.category_slug, v.thumbnail_url, v.banner_url,
+                v.creator_display_name, v.assigned_ad_urls_json, v.content_type, v.created_at
+         FROM videos v
+         INNER JOIN creators c ON c.id = v.channel_id
+         WHERE v.thumbnail_asset_id = ? AND c.owner_user_id = ?
+         LIMIT 1`
+      )
+        .bind(thumbnailAssetId, user.id)
+        .first<{
+          id: string;
+          channel_id: string;
+          title_en: string;
+          status: string;
+          category_slug: string;
+          thumbnail_url: string | null;
+          banner_url: string | null;
+          creator_display_name: string | null;
+          assigned_ad_urls_json: string | null;
+          content_type: string | null;
+          created_at: string;
+        }>();
+      if (dupByAsset) {
+        return jsonResponse(
+          {
+            error: 'This image has already been published as a post. Please select a new image to create another post.',
+            code: 'DUPLICATE_POST',
+            existingPostId: dupByAsset.id,
+          },
+          { status: 409, headers: cors }
+        );
+      }
     } else if (body?.thumbnailUrl && isSafeRelativeOrHttpUrl(body.thumbnailUrl)) {
       thumbnailUrl = body.thumbnailUrl.trim();
     }
@@ -2212,8 +2299,9 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     const videoId = body?.id && /^[a-zA-Z0-9_-]{3,64}$/.test(body.id) ? body.id : generateId('vid');
     const accessType =
       body?.accessType === 'premium' || body?.accessType === 'free' ? body.accessType : 'ad_gated';
-    // Only verified admins can publish immediately; normal users always enter 'pending'
-    const finalStatus = isAdminUser && body?.publishStatus === 'approved' ? 'approved' : 'pending';
+    // Instant Public Publishing: authenticated creators publish immediately as 'approved' (public)
+    // unless they explicitly save as a Draft ('pending').
+    const finalStatus = body?.publishStatus === 'pending' ? 'pending' : 'approved';
     const contentType =
       body?.contentType === 'video' || verifiedParts.length > 0 ? 'video' : 'image_post';
     const totalDuration =
@@ -2299,10 +2387,242 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
           assignedAdUrls,
           assignedAdsCount: assignedAdUrls.length,
           uploadDate: new Date().toISOString().slice(0, 10),
+          createdAt: new Date().toISOString(),
         },
       },
       { status: 201, headers: cors }
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUTHENTICATED: Creator My Posts (list, edit own post, delete own post)
+  // ---------------------------------------------------------------------------
+  if (path === '/api/creator/posts' && method === 'GET') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) {
+      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    }
+    const rows = await env.DB.prepare(
+      `SELECT v.id, v.channel_id, v.title_en, v.title_bn, v.description_en, v.description_bn,
+              v.thumbnail_url, v.banner_url, v.thumbnail_asset_id, v.duration_sec, v.views,
+              v.likes_count, v.category_slug, v.access_type, v.price_bdt, v.age_restricted,
+              v.status, v.content_type, v.creator_display_name, v.created_at,
+              c.name AS creator_name, c.handle AS creator_handle
+       FROM videos v
+       INNER JOIN creators c ON c.id = v.channel_id
+       WHERE c.owner_user_id = ?
+       ORDER BY v.created_at DESC
+       LIMIT 200`
+    )
+      .bind(user.id)
+      .all<{
+        id: string;
+        channel_id: string;
+        title_en: string;
+        title_bn: string;
+        description_en: string;
+        description_bn: string;
+        thumbnail_url: string | null;
+        banner_url: string | null;
+        thumbnail_asset_id: string | null;
+        duration_sec: number;
+        views: number;
+        likes_count: number;
+        category_slug: string;
+        access_type: string;
+        price_bdt: number | null;
+        age_restricted: number;
+        status: string;
+        content_type: string | null;
+        creator_display_name: string | null;
+        created_at: string;
+        creator_name: string | null;
+        creator_handle: string | null;
+      }>();
+
+    return jsonResponse(
+      {
+        posts: rows.results.map((r) => ({
+          id: r.id,
+          channelId: r.channel_id,
+          creatorName: (r.creator_display_name ?? '').trim() || r.creator_name || user.full_name,
+          creatorHandle: r.creator_handle ?? '@creator',
+          titleEn: r.title_en,
+          titleBn: r.title_bn || r.title_en,
+          descriptionEn: r.description_en || '',
+          descriptionBn: r.description_bn || r.description_en || '',
+          thumbnailUrl: r.thumbnail_url ?? r.banner_url ?? undefined,
+          bannerUrl: r.banner_url ?? r.thumbnail_url ?? undefined,
+          thumbnailAssetId: r.thumbnail_asset_id ?? undefined,
+          categorySlug: r.category_slug || 'entertainment',
+          accessType:
+            r.access_type === 'premium' || r.access_type === 'free' ? r.access_type : 'ad_gated',
+          priceBdt: r.price_bdt ?? undefined,
+          ageRestricted: r.age_restricted === 1,
+          status: r.status,
+          views: Number(r.views ?? 0),
+          likes: Number(r.likes_count ?? 0),
+          contentType: r.content_type === 'video' ? 'video' : 'image_post',
+          uploadDate: (r.created_at ?? '').slice(0, 10),
+          createdAt: r.created_at ?? new Date().toISOString(),
+        })),
+      },
+      { headers: cors }
+    );
+  }
+
+  const creatorPostMatch = path.match(/^\/api\/creator\/posts\/([^/]+)$/);
+  if (creatorPostMatch && method === 'PATCH') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) {
+      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    }
+    const postId = decodeURIComponent(creatorPostMatch[1]);
+    const isAdminUser = user.role === 'admin' && isAuthorizedAdminEmail(env, user.email);
+
+    const existing = await env.DB.prepare(
+      `SELECT v.id, v.status, c.owner_user_id
+       FROM videos v
+       INNER JOIN creators c ON c.id = v.channel_id
+       WHERE v.id = ? LIMIT 1`
+    )
+      .bind(postId)
+      .first<{ id: string; status: string; owner_user_id: string }>();
+
+    if (!existing) {
+      return jsonResponse({ error: 'Post not found.' }, { status: 404, headers: cors });
+    }
+    if (!isAdminUser && existing.owner_user_id !== user.id) {
+      return jsonResponse({ error: 'Access Denied.' }, { status: 403, headers: cors });
+    }
+
+    const body = await readJsonBody<{
+      titleEn?: string;
+      titleBn?: string;
+      descriptionEn?: string;
+      descriptionBn?: string;
+      creatorName?: string;
+      categorySlug?: string;
+      accessType?: 'free' | 'ad_gated' | 'premium';
+      priceBdt?: number;
+      publishStatus?: 'approved' | 'pending';
+      thumbnailAssetId?: string;
+    }>(request);
+
+    const updates: string[] = [];
+    const values: unknown[] = [];
+
+    if (typeof body?.titleEn === 'string' && body.titleEn.trim()) {
+      updates.push('title_en = ?');
+      values.push(body.titleEn.trim().slice(0, 160));
+    }
+    if (typeof body?.titleBn === 'string') {
+      updates.push('title_bn = ?');
+      values.push(body.titleBn.trim().slice(0, 160));
+    }
+    if (typeof body?.descriptionEn === 'string') {
+      updates.push('description_en = ?');
+      values.push(body.descriptionEn.trim().slice(0, 2000));
+    }
+    if (typeof body?.descriptionBn === 'string') {
+      updates.push('description_bn = ?');
+      values.push(body.descriptionBn.trim().slice(0, 2000));
+    }
+    if (typeof body?.creatorName === 'string' && body.creatorName.trim()) {
+      updates.push('creator_display_name = ?');
+      values.push(body.creatorName.trim().slice(0, 100));
+    }
+    if (typeof body?.categorySlug === 'string' && body.categorySlug.trim()) {
+      updates.push('category_slug = ?');
+      values.push(body.categorySlug.trim().slice(0, 60));
+    }
+    if (
+      body?.accessType === 'free' ||
+      body?.accessType === 'ad_gated' ||
+      body?.accessType === 'premium'
+    ) {
+      updates.push('access_type = ?');
+      values.push(body.accessType);
+      updates.push('price_bdt = ?');
+      values.push(
+        body.accessType === 'premium' ? Math.max(0, Number(body?.priceBdt ?? 299) || 299) : null
+      );
+    }
+    // Creators can publish their own Drafts or switch Published -> Draft,
+    // but cannot unhide a post that an administrator explicitly rejected/removed.
+    if (body?.publishStatus === 'approved' || body?.publishStatus === 'pending') {
+      if (isAdminUser || (existing.status !== 'rejected' && existing.status !== 'removed')) {
+        updates.push('status = ?');
+        values.push(body.publishStatus);
+      } else {
+        return jsonResponse(
+          { error: 'This post was hidden by an administrator and cannot be republished directly.' },
+          { status: 403, headers: cors }
+        );
+      }
+    }
+    if (body?.thumbnailAssetId) {
+      const thumbAsset = await env.DB.prepare(
+        `SELECT id, owner_user_id, status FROM media_assets WHERE id = ? LIMIT 1`
+      )
+        .bind(body.thumbnailAssetId)
+        .first<{ id: string; owner_user_id: string | null; status: string }>();
+      if (!thumbAsset || thumbAsset.status !== 'ready') {
+        return jsonResponse(
+          { error: 'Replacement image was not found or is incomplete.' },
+          { status: 400, headers: cors }
+        );
+      }
+      if (!isAdminUser && thumbAsset.owner_user_id && thumbAsset.owner_user_id !== user.id) {
+        return jsonResponse({ error: 'Access Denied.' }, { status: 403, headers: cors });
+      }
+      updates.push('thumbnail_asset_id = ?');
+      values.push(thumbAsset.id);
+      updates.push('thumbnail_url = ?');
+      values.push(`/api/media/${encodeURIComponent(thumbAsset.id)}`);
+      updates.push('banner_asset_id = ?');
+      values.push(thumbAsset.id);
+      updates.push('banner_url = ?');
+      values.push(`/api/media/${encodeURIComponent(thumbAsset.id)}`);
+    }
+
+    if (updates.length > 0) {
+      values.push(postId);
+      await env.DB.prepare(`UPDATE videos SET ${updates.join(', ')} WHERE id = ?`)
+        .bind(...values)
+        .run();
+    }
+
+    return jsonResponse({ ok: true, id: postId }, { headers: cors });
+  }
+
+  if (creatorPostMatch && method === 'DELETE') {
+    const user = await getAuthenticatedUser(env, request);
+    if (!user) {
+      return jsonResponse({ error: 'Authentication required.' }, { status: 401, headers: cors });
+    }
+    const postId = decodeURIComponent(creatorPostMatch[1]);
+    const isAdminUser = user.role === 'admin' && isAuthorizedAdminEmail(env, user.email);
+
+    const existing = await env.DB.prepare(
+      `SELECT v.id, c.owner_user_id
+       FROM videos v
+       INNER JOIN creators c ON c.id = v.channel_id
+       WHERE v.id = ? LIMIT 1`
+    )
+      .bind(postId)
+      .first<{ id: string; owner_user_id: string }>();
+
+    if (!existing) {
+      return jsonResponse({ error: 'Post not found.' }, { status: 404, headers: cors });
+    }
+    if (!isAdminUser && existing.owner_user_id !== user.id) {
+      return jsonResponse({ error: 'Access Denied.' }, { status: 403, headers: cors });
+    }
+
+    await env.DB.prepare(`DELETE FROM video_parts WHERE video_id = ?`).bind(postId).run();
+    await env.DB.prepare(`DELETE FROM videos WHERE id = ?`).bind(postId).run();
+    return jsonResponse({ ok: true, id: postId }, { headers: cors });
   }
 
   // Get consistent 5 assigned advertisement URLs for a video

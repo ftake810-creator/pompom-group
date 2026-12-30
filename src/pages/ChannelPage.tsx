@@ -24,7 +24,9 @@ export function ChannelPage() {
     );
   }
 
-  const channelVideos = videos.filter((v) => v.channelId === channel.id && v.status === 'approved');
+  const channelVideos = videos
+    .filter((v) => v.channelId === channel.id && v.status === 'approved')
+    .sort((a, b) => (b.createdAt || b.uploadDate).localeCompare(a.createdAt || a.uploadDate));
   const isSubscribed = subscribedChannelIds.includes(channel.id);
 
   return (

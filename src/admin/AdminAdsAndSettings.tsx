@@ -5,6 +5,7 @@ import {
   Eye,
   Film,
   Lock,
+  Plus,
   RefreshCw,
   Save,
   Search,
@@ -777,8 +778,18 @@ export function AdminAppSettingsPage() {
 }
 
 export function AdminWebsiteSettingsPage() {
-  const { siteSettings, updateSiteSettings, pushToast } = usePlatform();
+  const {
+    siteSettings,
+    updateSiteSettings,
+    categories,
+    upsertCategory,
+    deleteCategory,
+    pushToast,
+  } = usePlatform();
   const [saving, setSaving] = useState(false);
+  const [newCatNameEn, setNewCatNameEn] = useState('');
+  const [newCatNameBn, setNewCatNameBn] = useState('');
+  const [newCatSlug, setNewCatSlug] = useState('');
 
   useEffect(() => {
     void adminApi
@@ -905,6 +916,113 @@ export function AdminWebsiteSettingsPage() {
             className="h-4 w-4 accent-[#FF1E42]"
           />
         </label>
+      </div>
+
+      {/* Category Management */}
+      <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#0D1324] p-5">
+        <div>
+          <h3 className="text-sm font-semibold text-white">Category Management</h3>
+          <p className="mt-0.5 text-xs text-[#94A3B8]">
+            Manage categories available during upload and public browsing. Click &quot;Save to Database&quot; above to persist changes.
+          </p>
+        </div>
+        <div className="space-y-2">
+          {categories.map((cat) => (
+            <div
+              key={cat.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#070B16] px-3.5 py-2.5 text-xs"
+            >
+              <div className="min-w-0">
+                <span className="font-semibold text-white">{cat.nameEn}</span>
+                <span className="ml-2 text-[#94A3B8]">({cat.slug})</span>
+                <span className="ml-2 text-[#64748B] tabular-nums">{cat.videoCount} posts</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => upsertCategory({ ...cat, enabled: !cat.enabled })}
+                  className={`rounded-lg px-2.5 py-1 font-semibold ${
+                    cat.enabled
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : 'bg-white/5 text-[#94A3B8]'
+                  }`}
+                >
+                  {cat.enabled ? 'Enabled' : 'Disabled'}
+                </button>
+                {cat.slug !== 'trending' && (
+                  <button
+                    type="button"
+                    onClick={() => deleteCategory(cat.id)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#FF3B5C] hover:bg-[#FF1E42]/20"
+                    aria-label={`Remove ${cat.nameEn}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 pt-2 sm:grid-cols-3">
+          <input
+            type="text"
+            placeholder="Name (English)"
+            value={newCatNameEn}
+            onChange={(e) => setNewCatNameEn(e.target.value)}
+            className="h-10 rounded-xl border border-white/10 bg-[#070B16] px-3 text-xs text-white"
+          />
+          <input
+            type="text"
+            placeholder="Name (Bengali)"
+            value={newCatNameBn}
+            onChange={(e) => setNewCatNameBn(e.target.value)}
+            className="h-10 rounded-xl border border-white/10 bg-[#070B16] px-3 text-xs text-white"
+          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              placeholder="slug (e.g. lifestyle)"
+              value={newCatSlug}
+              onChange={(e) => setNewCatSlug(e.target.value)}
+              className="h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-[#070B16] px-3 text-xs text-white"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const nameEn = newCatNameEn.trim();
+                const slug = (newCatSlug.trim() || nameEn)
+                  .toLowerCase()
+                  .replace(/[^a-z0-9-]+/g, '-')
+                  .replace(/^-+|-+$/g, '');
+                if (!nameEn || !slug) {
+                  pushToast({ variant: 'error', title: 'Category name and slug are required.' });
+                  return;
+                }
+                if (categories.some((c) => c.slug === slug)) {
+                  pushToast({ variant: 'warning', title: 'A category with that slug already exists.' });
+                  return;
+                }
+                upsertCategory({
+                  id: `cat_${slug}_${Date.now().toString(36)}`,
+                  slug,
+                  nameEn,
+                  nameBn: newCatNameBn.trim() || nameEn,
+                  descriptionEn: `${nameEn} posts`,
+                  descriptionBn: `${newCatNameBn.trim() || nameEn} পোস্ট`,
+                  videoCount: 0,
+                  enabled: true,
+                });
+                setNewCatNameEn('');
+                setNewCatNameBn('');
+                setNewCatSlug('');
+              }}
+              className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Security Summary */}

@@ -68,6 +68,7 @@ export interface VideoItem {
   views: number;
   likes: number;
   uploadDate: string;
+  createdAt?: string;
   categorySlug: string;
   channelId: string;
   creatorName: string;
@@ -266,6 +267,7 @@ export interface SiteSettings {
   termsBn: string;
   banners?: SiteBanner[];
   appDownload?: AppDownloadSettings;
+  customCategories?: CategoryItem[];
 }
 
 export interface ToastMessage {

@@ -62,25 +62,52 @@ export function HomePage() {
   );
 
   const filteredPosts = useMemo(() => {
-    if (activeCategory === 'all') return approvedVideos.slice(0, 8);
-    return approvedVideos.filter((v) => v.categorySlug === activeCategory).slice(0, 8);
+    const byNewest = (a: (typeof approvedVideos)[number], b: (typeof approvedVideos)[number]) =>
+      (b.createdAt || b.uploadDate).localeCompare(a.createdAt || a.uploadDate);
+    if (activeCategory === 'all') return [...approvedVideos].sort(byNewest).slice(0, 8);
+    if (activeCategory === 'trending') {
+      return [...approvedVideos]
+        .sort((a, b) => b.views - a.views || byNewest(a, b))
+        .slice(0, 8);
+    }
+    if (activeCategory === 'premium') {
+      return approvedVideos
+        .filter((v) => v.categorySlug === 'premium' || v.accessType === 'premium')
+        .sort(byNewest)
+        .slice(0, 8);
+    }
+    return approvedVideos
+      .filter((v) => v.categorySlug === activeCategory)
+      .sort(byNewest)
+      .slice(0, 8);
   }, [approvedVideos, activeCategory]);
 
   const latestVideos = useMemo(
     () =>
       [...approvedVideos]
-        .sort((a, b) => b.uploadDate.localeCompare(a.uploadDate))
+        .sort((a, b) => (b.createdAt || b.uploadDate).localeCompare(a.createdAt || a.uploadDate))
         .slice(0, 4),
     [approvedVideos]
   );
 
   const mostViewedVideos = useMemo(
-    () => [...approvedVideos].sort((a, b) => b.views - a.views).slice(0, 4),
+    () =>
+      [...approvedVideos]
+        .sort(
+          (a, b) =>
+            b.views - a.views ||
+            (b.createdAt || b.uploadDate).localeCompare(a.createdAt || a.uploadDate)
+        )
+        .slice(0, 4),
     [approvedVideos]
   );
 
   const premiumVideos = useMemo(
-    () => approvedVideos.filter((v) => v.accessType === 'premium').slice(0, 4),
+    () =>
+      approvedVideos
+        .filter((v) => v.accessType === 'premium' || v.categorySlug === 'premium')
+        .sort((a, b) => (b.createdAt || b.uploadDate).localeCompare(a.createdAt || a.uploadDate))
+        .slice(0, 4),
     [approvedVideos]
   );
 

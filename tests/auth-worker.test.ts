@@ -989,7 +989,7 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     });
     expect(allowedUpload.status).toBe(201);
     const allowedData = (await allowedUpload.json()) as { video: { status: string } };
-    expect(allowedData.video.status).toBe('pending'); // normal users cannot bypass pending review
+    expect(allowedData.video.status).toBe('approved'); // permitted users publish immediately
 
     const userVideosRes = await apiCall(env, `/api/admin/users/${userId}/videos`, {
       cookie: adminCookie,
@@ -1142,8 +1142,8 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     });
     expect(imgCompleteRes.status).toBe(200);
 
-    // 2. Creator publishes an image-based post (forced to pending until approved)
-    const pendingPostRes = await apiCall(env, '/api/videos', {
+    // 2. Creator publishes an image-based post (immediately public as 'approved')
+    const publishedPostRes = await apiCall(env, '/api/videos', {
       method: 'POST',
       cookie: creatorCookie,
       body: {
@@ -1156,28 +1156,129 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
         publishStatus: 'approved',
       },
     });
-    expect(pendingPostRes.status).toBe(201);
-    const pendingPost = (await pendingPostRes.json()) as {
+    expect(publishedPostRes.status).toBe(201);
+    const pendingPost = (await publishedPostRes.json()) as {
       video: {
         id: string;
         status: string;
         contentType: string;
         creatorName: string;
         assignedAdUrls: string[];
+        createdAt: string;
       };
     };
-    expect(pendingPost.video.status).toBe('pending');
+    expect(pendingPost.video.status).toBe('approved');
     expect(pendingPost.video.contentType).toBe('image_post');
     expect(pendingPost.video.creatorName).toBe('Ariana Studio');
     expect(pendingPost.video.assignedAdUrls.length).toBe(5);
+    expect(Boolean(pendingPost.video.createdAt)).toBe(true);
 
-    // Public feed hides pending posts
-    const feedBefore = (await (await apiCall(env, '/api/videos')).json()) as {
+    // Duplicate-post guard rejects reusing the same uploaded asset on the same account
+    const dupPostRes = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        titleEn: 'Duplicate Gallery Post',
+        categorySlug: 'entertainment',
+        thumbnailAssetId: imgData.assetId,
+        consentDeclared: true,
+      },
+    });
+    expect(dupPostRes.status).toBe(409);
+    expect(((await dupPostRes.json()) as { code: string }).code).toBe('DUPLICATE_POST');
+
+    // Immediately visible on public feed, category filter, and trending filter (no admin wait)
+    const feedPublic = (await (await apiCall(env, '/api/videos')).json()) as {
+      videos: Array<{ id: string; creatorName: string; contentType: string; views: number }>;
+    };
+    expect(feedPublic.videos.length).toBe(1);
+    expect(feedPublic.videos[0].id).toBe(pendingPost.video.id);
+
+    const catFeed = (await (await apiCall(env, '/api/videos?category=entertainment')).json()) as {
       videos: Array<{ id: string }>;
     };
-    expect(feedBefore.videos.length).toBe(0);
+    expect(catFeed.videos.map((v) => v.id)).toContain(pendingPost.video.id);
 
-    // 3. Admin approves the post & updates creatorName (creator_display_name)
+    const trendingFeed = (await (await apiCall(env, '/api/videos?category=trending')).json()) as {
+      videos: Array<{ id: string }>;
+    };
+    expect(trendingFeed.videos.map((v) => v.id)).toContain(pendingPost.video.id);
+
+    const wrongCatFeed = (await (await apiCall(env, '/api/videos?category=music')).json()) as {
+      videos: Array<{ id: string }>;
+    };
+    expect(wrongCatFeed.videos.length).toBe(0);
+
+    // Visible from a second distinct user account + cross-user edit/delete blocked (403)
+    const viewerReg = await apiCall(env, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Second Viewer',
+        email: 'viewer2@example.com',
+        mobile: '+8801744556677',
+        password: 'ViewerPassword#2',
+        confirmPassword: 'ViewerPassword#2',
+      },
+    });
+    expect(viewerReg.status).toBe(201);
+    const viewerCookie = extractSessionCookie(viewerReg)!;
+    const viewerFeed = (await (await apiCall(env, '/api/videos', { cookie: viewerCookie })).json()) as {
+      videos: Array<{ id: string }>;
+    };
+    expect(viewerFeed.videos.map((v) => v.id)).toContain(pendingPost.video.id);
+
+    expect(
+      (
+        await apiCall(env, `/api/creator/posts/${pendingPost.video.id}`, {
+          method: 'PATCH',
+          cookie: viewerCookie,
+          body: { titleEn: 'Hijacked' },
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await apiCall(env, `/api/creator/posts/${pendingPost.video.id}`, {
+          method: 'DELETE',
+          cookie: viewerCookie,
+        })
+      ).status
+    ).toBe(403);
+
+    // Creator sees own post in My Posts and can edit it
+    const myPostsRes = await apiCall(env, '/api/creator/posts', { cookie: creatorCookie });
+    expect(myPostsRes.status).toBe(200);
+    const myPostsData = (await myPostsRes.json()) as {
+      posts: Array<{ id: string; status: string; titleEn: string }>;
+    };
+    expect(myPostsData.posts.length).toBe(1);
+    expect(myPostsData.posts[0].status).toBe('approved');
+
+    const creatorEditRes = await apiCall(env, `/api/creator/posts/${pendingPost.video.id}`, {
+      method: 'PATCH',
+      cookie: creatorCookie,
+      body: { titleEn: 'Creator Gallery Post Updated', descriptionEn: 'Updated showcase' },
+    });
+    expect(creatorEditRes.status).toBe(200);
+
+    // Admin hides post -> disappears from public feed; creator cannot unhide it (403)
+    const hideRes = await apiCall(env, `/api/admin/videos/${pendingPost.video.id}`, {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { status: 'rejected' },
+    });
+    expect(hideRes.status).toBe(200);
+    expect(
+      ((await (await apiCall(env, '/api/videos')).json()) as { videos: Array<{ id: string }> }).videos.length
+    ).toBe(0);
+    const creatorUnhideAttempt = await apiCall(env, `/api/creator/posts/${pendingPost.video.id}`, {
+      method: 'PATCH',
+      cookie: creatorCookie,
+      body: { publishStatus: 'approved' },
+    });
+    expect(creatorUnhideAttempt.status).toBe(403);
+
+    // 3. Admin restores the post & updates creatorName (creator_display_name)
     const patchPost = await apiCall(env, `/api/admin/videos/${pendingPost.video.id}`, {
       method: 'PATCH',
       cookie: adminCookie,
@@ -1186,10 +1287,11 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
     expect(patchPost.status).toBe(200);
 
     const feedAfter = (await (await apiCall(env, '/api/videos')).json()) as {
-      videos: Array<{ id: string; creatorName: string; contentType: string; views: number }>;
+      videos: Array<{ id: string; creatorName: string; contentType: string; views: number; titleEn: string }>;
     };
     expect(feedAfter.videos.length).toBe(1);
     expect(feedAfter.videos[0].id).toBe(pendingPost.video.id);
+    expect(feedAfter.videos[0].titleEn).toBe('Creator Gallery Post Updated');
     expect(feedAfter.videos[0].creatorName).toBe('Ariana Official');
     expect(feedAfter.videos[0].contentType).toBe('image_post');
     expect(feedAfter.videos[0].views).toBe(0);
@@ -1308,6 +1410,78 @@ describe('POM POM GROUP independent Worker + D1 authentication', () => {
       }
     ).impressions;
     expect(afterDupImpressions).toBe(afterFirstImpressions);
+
+    // 6. Optional Draft save stays private until creator publishes it, then creator can delete it
+    const draftImgInit = await apiCall(env, '/api/media/init', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        assetType: 'thumbnail',
+        fileName: 'draft-cover.png',
+        mimeType: 'image/png',
+        sizeBytes: imgBytes.byteLength,
+      },
+    });
+    expect(draftImgInit.status).toBe(201);
+    const draftImg = (await draftImgInit.json()) as { assetId: string };
+    await handleApiRequest(
+      new Request(`https://pompomgroup.example/api/media/${draftImg.assetId}/chunk/0`, {
+        method: 'PUT',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Cookie: creatorCookie,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: imgBytes,
+      }),
+      env
+    );
+    expect(
+      (await apiCall(env, `/api/media/${draftImg.assetId}/complete`, { method: 'POST', cookie: creatorCookie }))
+        .status
+    ).toBe(200);
+
+    const draftPostRes = await apiCall(env, '/api/videos', {
+      method: 'POST',
+      cookie: creatorCookie,
+      body: {
+        titleEn: 'Private Draft Post',
+        categorySlug: 'lifestyle',
+        thumbnailAssetId: draftImg.assetId,
+        consentDeclared: true,
+        publishStatus: 'pending',
+      },
+    });
+    expect(draftPostRes.status).toBe(201);
+    const draftPostId = ((await draftPostRes.json()) as { video: { id: string; status: string } }).video.id;
+    expect(
+      ((await (await apiCall(env, '/api/videos')).json()) as { videos: Array<{ id: string }> }).videos.map(
+        (v) => v.id
+      )
+    ).not.toContain(draftPostId);
+
+    const publishDraftRes = await apiCall(env, `/api/creator/posts/${draftPostId}`, {
+      method: 'PATCH',
+      cookie: creatorCookie,
+      body: { publishStatus: 'approved' },
+    });
+    expect(publishDraftRes.status).toBe(200);
+    expect(
+      ((await (await apiCall(env, '/api/videos?category=lifestyle')).json()) as {
+        videos: Array<{ id: string }>;
+      }).videos.map((v) => v.id)
+    ).toContain(draftPostId);
+
+    const deleteDraftRes = await apiCall(env, `/api/creator/posts/${draftPostId}`, {
+      method: 'DELETE',
+      cookie: creatorCookie,
+    });
+    expect(deleteDraftRes.status).toBe(200);
+    expect(
+      ((await (await apiCall(env, '/api/videos')).json()) as { videos: Array<{ id: string }> }).videos.map(
+        (v) => v.id
+      )
+    ).not.toContain(draftPostId);
   });
 
   it('enforces SESSION_EXPIRED vs AUTH_REQUIRED codes, HTTP localhost SameSite=Lax cookies, strict thumbnailAssetId validation, user deletion, and admin security/session revocation', async () => {

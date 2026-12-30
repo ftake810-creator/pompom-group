@@ -83,6 +83,11 @@ export function VideoCard({ video, compact = false }: VideoCardProps) {
             </>
           )}
         </p>
+        {(lang === 'bn' ? video.descriptionBn : video.descriptionEn) && !compact && (
+          <p className="mt-0.5 line-clamp-1 text-[11px] text-[#64748B]">
+            {lang === 'bn' ? video.descriptionBn : video.descriptionEn}
+          </p>
+        )}
         <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#64748B] tabular-nums sm:text-xs">
           <span>
             {formatCompactNumber(video.views, lang)} {lang === 'bn' ? 'ভিউ' : 'views'}

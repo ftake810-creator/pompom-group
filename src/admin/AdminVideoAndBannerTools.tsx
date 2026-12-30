@@ -183,7 +183,12 @@ export function AdminManageVideosPage({
       void refreshCatalog();
       pushToast({
         variant: 'success',
-        title: next === 'approved' ? 'Post published' : next === 'rejected' ? 'Post unpublished' : 'Post set to pending',
+        title:
+          next === 'approved'
+            ? 'Post published'
+            : next === 'rejected'
+              ? 'Post hidden'
+              : 'Post moved to draft',
       });
     } catch (err) {
       pushToast({
@@ -253,8 +258,8 @@ export function AdminManageVideosPage({
         {([
           { id: 'all', label: `All (${videos.length})` },
           { id: 'approved', label: `Published (${videos.filter((v) => v.status === 'approved').length})` },
-          { id: 'pending', label: `Pending (${videos.filter((v) => v.status === 'pending').length})` },
-          { id: 'rejected', label: `Rejected (${videos.filter((v) => v.status === 'rejected').length})` },
+          { id: 'pending', label: `Draft (${videos.filter((v) => v.status === 'pending').length})` },
+          { id: 'rejected', label: `Hidden (${videos.filter((v) => v.status === 'rejected' || v.status === 'removed').length})` },
         ] as const).map((tab) => (
           <button
             key={tab.id}
@@ -330,7 +335,11 @@ export function AdminManageVideosPage({
                               : 'text-[#FF3B5C]'
                         }
                       >
-                        {v.status === 'approved' ? 'Published' : v.status}
+                        {v.status === 'approved'
+                          ? 'Published'
+                          : v.status === 'pending'
+                            ? 'Draft'
+                            : 'Hidden'}
                       </span>
                       <span className="text-[#64748B]"> · {formatCompactNumber(v.views, lang)} views · {v.assignedAdsCount} auto ads</span>
                     </p>
@@ -356,7 +365,11 @@ export function AdminManageVideosPage({
                         : 'bg-emerald-500/20 text-emerald-400'
                     }`}
                   >
-                    {v.status === 'approved' ? 'Unpublish' : 'Publish'}
+                    {v.status === 'approved'
+                      ? 'Hide'
+                      : v.status === 'pending'
+                        ? 'Publish'
+                        : 'Restore'}
                   </button>
                   <button
                     type="button"
@@ -430,7 +443,11 @@ export function AdminManageVideosPage({
                               : 'text-[#FF3B5C]'
                         }
                       >
-                        {v.status === 'approved' ? 'Published' : v.status}
+                        {v.status === 'approved'
+                          ? 'Published'
+                          : v.status === 'pending'
+                            ? 'Draft'
+                            : 'Hidden'}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-xs text-white tabular-nums">
@@ -455,7 +472,11 @@ export function AdminManageVideosPage({
                             : 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'
                         }`}
                       >
-                        {v.status === 'approved' ? 'Unpublish' : 'Approve'}
+                        {v.status === 'approved'
+                          ? 'Hide'
+                          : v.status === 'pending'
+                            ? 'Publish'
+                            : 'Restore'}
                       </button>
                       <button
                         type="button"
@@ -640,8 +661,8 @@ function EditVideoModal({
                 className="h-10 w-full rounded-xl border border-white/10 bg-[#070B16] px-3 text-xs text-white"
               >
                 <option value="approved">Published</option>
-                <option value="pending">Pending Review</option>
-                <option value="rejected">Rejected / Unpublished</option>
+                <option value="pending">Draft</option>
+                <option value="rejected">Hidden</option>
               </select>
             </label>
           </div>
